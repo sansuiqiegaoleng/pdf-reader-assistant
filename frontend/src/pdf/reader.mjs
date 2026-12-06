@@ -1,0 +1,499 @@
+import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
+
+const pdfAssets = "/vendor/pdfjs/";
+GlobalWorkerOptions.workerSrc = pdfAssets + "pdf.worker.min.mjs";
+const $ = (id) => document.getElementById(id);
+const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
+
+export class PdfReader {
+  constructor({ onSelection, onCancelSelection, onOpen, beforeClose, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection }) {
+    this.onSelection = onSelection;
+    this.onCancelSelection = onCancelSelection;
+    this.onOpen = onOpen;
+    this.beforeClose = beforeClose;
+    this.onAnnotation = onAnnotation;
+    this.startAnnotation = startAnnotation;
+    this.stopAnnotation = stopAnnotation;
+    this.onPage = onPage;
+    this.onTextSelection = onTextSelection;
+    this.surface = $("reader-surface");
+    this.frame = $("page-frame");
+    this.canvas = $("page-canvas");
+    this.layer = $("selection-layer");
+    this.textLayer = $("pdf-text-layer");
+    this.box = $("selection-box");
+    this.pageNumber = 1;
+    this.mode = "browse";
+    this.renderSequence = 0;
+    this.openSequence = 0;
+    this.bindControls();
+
+    const resize = new ResizeObserver(() => {
+      const width = this.surface.clientWidth;
+      if (width > 0 && width !== this.lastWidth) {
+        this.lastWidth = width;
+        if (this.pdf && !this.zoom) void this.render();
+      }
+    });
+    resize.observe(this.surface);
+  }
+
+  bindControls() {
+    $("prev-page").addEventListener("click", () => void this.goTo(this.pageNumber - 1));
+    $("next-page").addEventListener("click", () => void this.goTo(this.pageNumber + 1));
+    $("page-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      void this.goTo(Number($("page-number").value));
+    });
+    $("zoom-out").addEventListener("click", () => this.setZoom(-1));
+    $("zoom-in").addEventListener("click", () => this.setZoom(1));
+    $("zoom-fit").addEventListener("click", () => {
+      this.zoom = undefined;
+      if (this.pdf) void this.render();
+    });
+
+    this.layer.addEventListener("pointerdown", (event) => this.startDrag(event));
+    this.frame.addEventListener("pointerdown", (event) => {
+      if (this.mode !== "browse" || !(event.ctrlKey || this.controlHeld) || !event.isPrimary || !this.page
+          || (event.button !== 0 && event.button !== 2)) return;
+      if (event.target.closest("textarea")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.setMode("select");
+      this.layer.setPointerCapture(event.pointerId);
+      this.drag = { id: event.pointerId, kind: "select", start: this.point(event) };
+      this.paintSelection(null);
+    }, true);
+    this.frame.addEventListener("contextmenu", (event) => {
+      if (this.mode === "select" || (this.mode === "browse" && (event.ctrlKey || this.controlHeld))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    this.layer.addEventListener("pointermove", (event) => this.moveDrag(event));
+    this.layer.addEventListener("pointerup", (event) => this.endDrag(event));
+    this.layer.addEventListener("pointercancel", () => this.cancelDrag());
+    this.layer.addEventListener("lostpointercapture", () => this.cancelDrag());
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Control") this.controlHeld = true;
+      this.handleKey(event);
+    });
+    document.addEventListener("keyup", (event) => {
+      if (event.key === "Control") this.controlHeld = event.ctrlKey;
+    });
+    window.addEventListener("blur", () => { this.controlHeld = false; });
+    document.addEventListener("selectionchange", () => this.queueTranslation());
+    const finishTextSelection = (event) => {
+      if (this.textPointer !== event.pointerId) return;
+      this.textPointer = undefined;
+      this.queueTranslation();
+    };
+    document.addEventListener("pointerup", finishTextSelection);
+    document.addEventListener("pointercancel", finishTextSelection);
+  }
+
+  handleKey(event) {
+    if (event.defaultPrevented || event.isComposing || !this.pdf || document.querySelector("dialog[open]")) return;
+    if (event.key === "Escape") {
+      const dragging = Boolean(this.drag);
+      this.cancelDrag();
+      this.clearTextSelection();
+      if (this.annotating) this.stopAnnotation();
+      else if (!dragging) this.onCancelSelection();
+      return;
+    }
+    const target = event.target;
+    const editing = target instanceof Element && (target.isContentEditable
+      || target.closest('input, textarea, select, [role="menu"], [role="separator"]'));
+    const key = event.key.toLowerCase();
+    const tool = event.code === "KeyM" || key === "m" ? "highlight"
+      : event.code === "KeyN" || key === "n" ? "text" : null;
+    const toolShortcut = event.ctrlKey
+      ? !editing || target.id === "inline-text-editor" || target.id === "annotation-color"
+      : !editing && !navigator.platform.startsWith("Mac");
+    if (tool && toolShortcut && !event.metaKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat && tool !== this.mode) this.startAnnotation(tool);
+      return;
+    }
+    if (editing || !this.surface.clientWidth) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || this.drag || this.textPointer !== undefined) return;
+    const direction = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
+    if (typeof direction !== "number") return;
+    event.preventDefault();
+    const next = this.pageNumber + direction;
+    if (next >= 1 && next <= this.pdf.numPages) void this.goTo(next);
+  }
+
+  notice(message, duration = 0) {
+    const element = $("reader-notice");
+    clearTimeout(this.noticeTimer);
+    element.textContent = message;
+    element.hidden = !message;
+    if (message && duration) this.noticeTimer = setTimeout(() => this.notice(""), duration);
+  }
+
+  async open(file, storedId) {
+    if (!file || !(/\.pdf$/i.test(file.name) || file.type === "application/pdf")) {
+      this.notice("请选择 PDF 文件。", 4500);
+      return;
+    }
+    const sequence = ++this.openSequence;
+    if (this.pendingTask) void this.pendingTask.destroy().catch(() => {});
+    this.notice("正在打开 PDF…");
+    let task;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (sequence !== this.openSequence) return;
+      const fingerprint = crypto.subtle.digest("SHA-256", bytes)
+        .then((hash) => Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(""))
+        .catch(() => null);
+      task = getDocument({
+        data: bytes,
+        cMapUrl: pdfAssets + "cmaps/",
+        cMapPacked: true,
+        standardFontDataUrl: pdfAssets + "standard_fonts/",
+        iccUrl: pdfAssets + "iccs/",
+        wasmUrl: pdfAssets + "wasm/",
+        isEvalSupported: false,
+      });
+      this.pendingTask = task;
+      let cancelled = false;
+      task.onPassword = (update, reason) => {
+        const password = window.prompt(reason === 2 ? "密码不正确，请重新输入 PDF 密码。" : "此 PDF 受保护，请输入打开密码。");
+        if (password === null) {
+          cancelled = true;
+          void task.destroy().catch(() => {});
+        } else {
+          update(password);
+        }
+      };
+
+      let pdf;
+      try {
+        pdf = await task.promise;
+      } catch (error) {
+        if (cancelled) {
+          if (sequence === this.openSequence) this.notice("已取消打开 PDF。", 3000);
+          return;
+        }
+        throw error;
+      }
+      if (sequence !== this.openSequence) return;
+      this.pendingTask = undefined;
+
+      const previous = this.pdf;
+      const pendingNotes = previous && this.beforeClose();
+      this.renderSequence++;
+      this.renderTask?.cancel();
+      this.cancelDrag();
+      this.pdf = pdf;
+      this.page = undefined;
+      this.pageNumber = 1;
+      this.zoom = undefined;
+      this.selection = undefined;
+      this.setMode("browse");
+      $("file-name").textContent = file.name;
+      $("file-name").title = file.name;
+      $("file-detail").textContent = `共 ${pdf.numPages} 页`;
+      $("empty-reader").hidden = true;
+      $("reader-tools").hidden = false;
+      $("page-stage").hidden = false;
+      this.frame.hidden = true;
+      this.surface.scrollTo(0, 0);
+      if (previous) void Promise.resolve(pendingNotes).finally(() => previous.destroy()).catch(() => {});
+      this.onOpen(file, pdf, fingerprint, storedId);
+      this.notice("");
+      await this.render();
+    } catch {
+      if (task && task !== this.pdf?.loadingTask) void task.destroy().catch(() => {});
+      if (sequence === this.openSequence) this.notice("无法打开这份 PDF。请检查文件是否完好。", 5500);
+    } finally {
+      if (this.pendingTask === task) this.pendingTask = undefined;
+    }
+  }
+
+  async goTo(requested, revealSelection = false) {
+    if (!this.pdf) return;
+    const number = Number.isFinite(requested) && requested > 0
+      ? clamp(Math.trunc(requested), 1, this.pdf.numPages)
+      : this.pageNumber;
+    const pageChanged = number !== this.pageNumber;
+    this.pageNumber = number;
+    $("page-number").value = number;
+    if (pageChanged || !this.page) {
+      this.page = undefined;
+      this.surface.scrollTo(0, 0);
+      await this.render();
+    }
+    if (revealSelection && !this.box.hidden && !this.frame.hidden) {
+      this.box.scrollIntoView({ block: "center", inline: "center" });
+    }
+  }
+
+  setMode(mode) {
+    this.cancelDrag();
+    if (mode !== this.mode) this.clearTextSelection();
+    this.mode = mode;
+    this.layer.dataset.mode = mode;
+    $("annotation-layer").dataset.mode = mode;
+    const indicator = $("reader-mode");
+    indicator.dataset.mode = this.annotating ? "annotation" : mode;
+    const modeLabels = { browse: "浏览", select: "框选提问", highlight: "高亮", text: "文字批注" };
+    indicator.textContent = modeLabels[mode];
+    $("annotation-tools").hidden = !this.annotating;
+    const instructions = { highlight: "拖动框出要高亮的区域", text: "点击或拖出文本框，点空白处保存" };
+    $("annotation-hint").textContent = instructions[mode] || "";
+    this.restoreSelection();
+    if (mode === "browse") this.renderTextLayer();
+  }
+
+  get annotating() {
+    return this.mode === "highlight" || this.mode === "text";
+  }
+  setZoom(direction) {
+    if (!this.pdf || !this.scale) return;
+    const levels = [.25, .4, .55, .7, .85, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+    this.zoom = direction > 0
+      ? levels.find((level) => level > this.scale + .014) ?? levels.at(-1)
+      : levels.findLast((level) => level < this.scale - .014) ?? levels[0];
+    void this.render();
+  }
+
+  async render() {
+    const pdf = this.pdf;
+    const number = this.pageNumber;
+    const surfaceWidth = this.surface.clientWidth;
+    if (!pdf || !surfaceWidth) return;
+    const sequence = ++this.renderSequence;
+    this.cancelDrag();
+    this.clearTextSelection();
+    this.renderTask?.cancel();
+    this.textTask?.cancel();
+    this.textTask = undefined;
+    this.textLayer.replaceChildren();
+    this.textViewport = undefined;
+    this.layer.style.pointerEvents = "none";
+    $("page-number").value = number;
+    $("page-number").max = pdf.numPages;
+    $("page-total").textContent = pdf.numPages;
+    $("prev-page").disabled = number === 1;
+    $("next-page").disabled = number === pdf.numPages;
+    let task;
+    try {
+      const page = await pdf.getPage(number);
+      if (sequence !== this.renderSequence) return;
+      const base = page.getViewport({ scale: 1 });
+      const stage = getComputedStyle($("page-stage"));
+      const padding = parseFloat(stage.paddingLeft) + parseFloat(stage.paddingRight);
+      const scale = this.zoom ?? Math.max(.05, Math.min(1.4, (surfaceWidth - padding - 1) / base.width));
+      const viewport = page.getViewport({ scale });
+      const pixelScale = Math.min(window.devicePixelRatio || 1, 2, 4096 / Math.max(viewport.width, viewport.height), Math.sqrt(8000000 / (viewport.width * viewport.height)));
+
+      this.canvas.width = Math.max(1, Math.floor(viewport.width * pixelScale));
+      this.canvas.height = Math.max(1, Math.floor(viewport.height * pixelScale));
+      this.canvas.style.width = `${viewport.width}px`;
+      this.canvas.style.height = `${viewport.height}px`;
+      this.scale = scale;
+      this.baseViewport = base;
+      $("zoom-level").textContent = `${Math.round(scale * 100)}%`;
+      $("zoom-out").disabled = scale <= .25;
+      $("zoom-in").disabled = scale >= 4;
+      this.frame.hidden = false;
+      this.restoreSelection();
+      this.onPage(number);
+      task = page.render({
+        canvas: this.canvas,
+        viewport,
+        transform: [this.canvas.width / viewport.width, 0, 0, this.canvas.height / viewport.height, 0, 0],
+      });
+      this.renderTask = task;
+      await task.promise;
+      if (sequence !== this.renderSequence) return;
+      this.page = page;
+      this.textViewport = viewport;
+      this.layer.style.pointerEvents = "";
+      if (this.mode === "browse") this.renderTextLayer();
+    } catch (error) {
+      if (sequence === this.renderSequence && error.name !== "RenderingCancelledException") {
+        this.frame.hidden = true;
+        this.notice("此页无法显示。可以试试其他页面。", 4500);
+      }
+    } finally {
+      if (this.renderTask === task) this.renderTask = undefined;
+    }
+  }
+
+  renderTextLayer() {
+    if (this.textTask || !this.textViewport) return;
+    const viewport = this.textViewport;
+    this.textLayer.style.setProperty("--total-scale-factor", viewport.scale * viewport.userUnit);
+    const task = new TextLayer({
+      textContentSource: this.page.streamTextContent(),
+      container: this.textLayer,
+      viewport,
+    });
+    this.textTask = task;
+    void task.render().catch(() => {
+      if (this.textTask === task) this.textLayer.replaceChildren();
+    });
+  }
+
+  queueTranslation() {
+    clearTimeout(this.translationTimer);
+    if (this.mode !== "browse" || this.textPointer !== undefined) return;
+    this.translationTimer = setTimeout(() => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !this.textLayer.contains(selection.anchorNode)
+          || !this.textLayer.contains(selection.focusNode)) return;
+      const text = selection.toString().trim();
+      this.onTextSelection(/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, "")) ? text : "");
+    }, 250);
+  }
+
+  clearTextSelection() {
+    clearTimeout(this.translationTimer);
+    this.textPointer = undefined;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && (this.textLayer.contains(selection.anchorNode)
+        || this.textLayer.contains(selection.focusNode))) selection.removeAllRanges();
+    this.onTextSelection("");
+  }
+
+  point(event) {
+    const rect = this.layer.getBoundingClientRect();
+    return {
+      x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
+      y: clamp((event.clientY - rect.top) / rect.height, 0, 1),
+    };
+  }
+
+  startDrag(event) {
+    if (event.button !== 0 || !event.isPrimary || !this.page) return;
+    if (this.mode === "browse") {
+      if (this.textLayer.contains(event.target)) {
+        clearTimeout(this.translationTimer);
+        this.textPointer = event.pointerId;
+        this.onTextSelection("");
+        return;
+      }
+      this.clearTextSelection();
+      if (event.pointerType !== "mouse") return;
+    }
+    event.preventDefault();
+    this.layer.setPointerCapture(event.pointerId);
+    if (this.mode === "browse") {
+      this.drag = { id: event.pointerId, kind: "pan", left: this.surface.scrollLeft, top: this.surface.scrollTop, x: event.clientX, y: event.clientY };
+      this.layer.classList.add("dragging");
+      return;
+    }
+    this.drag = { id: event.pointerId, kind: this.mode, start: this.point(event) };
+    this.paintSelection(null);
+  }
+
+  rectangle(event) {
+    const start = this.drag.start;
+    const end = this.point(event);
+    return {
+      page: this.pageNumber,
+      x: Math.min(start.x, end.x),
+      y: Math.min(start.y, end.y),
+      width: Math.abs(end.x - start.x),
+      height: Math.abs(end.y - start.y),
+    };
+  }
+
+  moveDrag(event) {
+    if (this.drag?.id !== event.pointerId) return;
+    if (this.drag.kind === "pan") {
+      this.surface.scrollTo(this.drag.left - event.clientX + this.drag.x, this.drag.top - event.clientY + this.drag.y);
+    } else if (this.drag.kind === "select" || this.drag.kind === "highlight") {
+      this.paintSelection(this.rectangle(event));
+    } else if (this.drag.kind === "text" && event.pointerType !== "touch") {
+      const rectangle = this.rectangle(event);
+      const width = rectangle.width * this.layer.clientWidth;
+      if (width < 12) this.paintSelection(null);
+      else {
+        const lineHeight = 30 / this.layer.clientHeight;
+        this.paintSelection({ ...rectangle, height: Math.max(rectangle.height, lineHeight) });
+      }
+    }
+  }
+
+  endDrag(event) {
+    if (this.drag?.id !== event.pointerId) return;
+    const { kind, start } = this.drag;
+    const rectangle = kind === "pan" ? null : this.rectangle(event);
+    this.cancelDrag();
+    if (!rectangle) return;
+
+    const width = rectangle.width * this.layer.clientWidth;
+    const height = rectangle.height * this.layer.clientHeight;
+    if (kind === "text") {
+      if (width <= 10 && height <= 10) {
+        this.onAnnotation({ ...start, kind, page: this.pageNumber, boxWidth: .36 });
+      } else if (event.pointerType !== "touch" && width >= 12) {
+        const { x, y, page } = rectangle;
+        this.onAnnotation({ x, y, page, kind, boxWidth: rectangle.width });
+      }
+      return;
+    }
+    if (width < 6 || height < 6) return;
+    if (kind === "highlight") {
+      this.onAnnotation({ ...rectangle, kind });
+      return;
+    }
+
+    this.selection = rectangle;
+    this.paintSelection(rectangle);
+    const page = this.page;
+    this.onSelection(rectangle, () => this.capture(page, rectangle));
+  }
+
+  cancelDrag() {
+    if (!this.drag) return;
+    const { id, kind } = this.drag;
+    this.drag = undefined;
+    if (this.layer.hasPointerCapture(id)) this.layer.releasePointerCapture(id);
+    this.layer.classList.remove("dragging");
+    if (kind === "select") this.setMode("browse");
+    else this.restoreSelection();
+  }
+
+  clearSelection() {
+    this.selection = undefined;
+    this.restoreSelection();
+  }
+
+  restoreSelection() {
+    const visible = (this.mode === "select" || this.mode === "browse") && this.selection?.page === this.pageNumber;
+    this.paintSelection(visible ? this.selection : null);
+  }
+
+  paintSelection(rectangle) {
+    this.box.hidden = !rectangle;
+    if (!rectangle) return;
+    this.box.style.left = `${100 * rectangle.x}%`;
+    this.box.style.top = `${100 * rectangle.y}%`;
+    this.box.style.width = `${100 * rectangle.width}%`;
+    this.box.style.height = `${100 * rectangle.height}%`;
+  }
+
+  async capture(page, rectangle) {
+    const base = page.getViewport({ scale: 1 });
+    const longest = Math.max(base.width * rectangle.width, base.height * rectangle.height);
+    const viewport = page.getViewport({ scale: Math.min(4, 2000 / longest) });
+    const cropped = document.createElement("canvas");
+    cropped.width = Math.max(1, Math.ceil(viewport.width * rectangle.width));
+    cropped.height = Math.max(1, Math.ceil(viewport.height * rectangle.height));
+    await page.render({
+      canvas: cropped,
+      viewport,
+      transform: [1, 0, 0, 1, -viewport.width * rectangle.x, -viewport.height * rectangle.y],
+      background: "#ffffff",
+    }).promise;
+    const image = cropped.toDataURL("image/jpeg", .9);
+    cropped.width = cropped.height = 1;
+    return image;
+  }
+}

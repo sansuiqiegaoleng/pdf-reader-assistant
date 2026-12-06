@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "PdfReaderApplication",
+      "request": "launch",
+      "mainClass": "com.pdfreader.PdfReaderApplication",
+      "projectName": "pdf-reader",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    }
+  ]
+}

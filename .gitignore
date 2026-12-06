@@ -1,0 +1,10 @@
+.DS_Store
+**/node_modules/
+**/dist/
+**/target/
+**/__pycache__/
+**/.venv/
+.env
+.env.*
+/资料/
+/.github/modernize/

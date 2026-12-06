@@ -1,0 +1,47 @@
+const base = "/api/library";
+const path = (id) => base + "/" + encodeURIComponent(id);
+
+async function checked(response) {
+  if (!response.ok) {
+    const error = new Error("项目资料请求失败。");
+    error.status = response.status;
+    throw error;
+  }
+  return response;
+}
+
+async function request(url, options) {
+  return (await checked(await fetch(url, options))).json();
+}
+
+export function libraryDocument(id) {
+  return request(path(id));
+}
+
+export async function librarySource(entry) {
+  const response = await checked(await fetch(path(entry.id) + "/source"));
+  return new File([await response.blob()], entry.name, { type: "application/pdf" });
+}
+
+export function saveLibraryDocument(file, annotations) {
+  const data = new FormData();
+  data.append("file", file);
+  if (annotations.length) {
+    data.append("annotations", new Blob([JSON.stringify(annotations)], { type: "application/json" }));
+  }
+  return request(base, { method: "POST", body: data });
+}
+
+export function saveLibraryAnnotation(id, change) {
+  return request(path(id) + "/annotations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+}
+
+export function saveLibraryCopy(id, revision, file) {
+  return request(path(id) + "/copy?revision=" + revision, {
+    method: "PUT", headers: { "Content-Type": "application/pdf" }, body: file,
+  });
+}
