@@ -4,6 +4,9 @@ const pdfAssets = "/vendor/pdfjs/";
 GlobalWorkerOptions.workerSrc = pdfAssets + "pdf.worker.min.mjs";
 const $ = (id) => document.getElementById(id);
 const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
+const minZoom = .05;
+const maxZoom = 4;
+const zoomLevels = [minZoom, .1, .15, .25, .4, .55, .7, .85, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, maxZoom];
 
 export class PdfReader {
   constructor({ onSelection, onCancelSelection, onOpen, beforeClose, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection }) {
@@ -18,6 +21,7 @@ export class PdfReader {
     this.onTextSelection = onTextSelection;
     this.surface = $("reader-surface");
     this.frame = $("page-frame");
+    this.resizeHandle = $("page-resize");
     this.canvas = $("page-canvas");
     this.layer = $("selection-layer");
     this.textLayer = $("pdf-text-layer");
@@ -32,7 +36,7 @@ export class PdfReader {
       const width = this.surface.clientWidth;
       if (width > 0 && width !== this.lastWidth) {
         this.lastWidth = width;
-        if (this.pdf && !this.zoom) void this.render();
+        if (this.pdf && !this.zoom && !this.pageResize) void this.render();
       }
     });
     resize.observe(this.surface);
@@ -47,10 +51,8 @@ export class PdfReader {
     });
     $("zoom-out").addEventListener("click", () => this.setZoom(-1));
     $("zoom-in").addEventListener("click", () => this.setZoom(1));
-    $("zoom-fit").addEventListener("click", () => {
-      this.zoom = undefined;
-      if (this.pdf) void this.render();
-    });
+    $("zoom-fit").addEventListener("click", () => this.fitWidth());
+    this.bindPageResize();
 
     this.layer.addEventListener("pointerdown", (event) => this.startDrag(event));
     this.frame.addEventListener("pointerdown", (event) => {
@@ -70,10 +72,13 @@ export class PdfReader {
         event.stopImmediatePropagation();
       }
     }, true);
-    this.layer.addEventListener("pointermove", (event) => this.moveDrag(event));
-    this.layer.addEventListener("pointerup", (event) => this.endDrag(event));
-    this.layer.addEventListener("pointercancel", () => this.cancelDrag());
-    this.layer.addEventListener("lostpointercapture", () => this.cancelDrag());
+    this.frame.addEventListener("pointermove", (event) => this.moveDrag(event));
+    this.frame.addEventListener("pointerup", (event) => this.endDrag(event));
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+      this.frame.addEventListener(type, (event) => {
+        if (this.drag?.id === event.pointerId) this.cancelDrag();
+      });
+    }
     document.addEventListener("keydown", (event) => {
       if (event.key === "Control") this.controlHeld = true;
       this.handleKey(event);
@@ -94,6 +99,13 @@ export class PdfReader {
 
   handleKey(event) {
     if (event.defaultPrevented || event.isComposing || !this.pdf || document.querySelector("dialog[open]")) return;
+    if (this.pageResize) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.cancelPageResize();
+      }
+      return;
+    }
     if (event.key === "Escape") {
       const dragging = Boolean(this.drag);
       this.cancelDrag();
@@ -184,6 +196,7 @@ export class PdfReader {
 
       const previous = this.pdf;
       const pendingNotes = previous && this.beforeClose();
+      this.cancelPageResize();
       this.renderSequence++;
       this.renderTask?.cancel();
       this.cancelDrag();
@@ -242,6 +255,7 @@ export class PdfReader {
     const modeLabels = { browse: "浏览", select: "框选提问", highlight: "高亮", text: "文字批注" };
     indicator.textContent = modeLabels[mode];
     $("annotation-tools").hidden = !this.annotating;
+    $("annotation-size").hidden = mode !== "text";
     const instructions = { highlight: "拖动框出要高亮的区域", text: "点击或拖出文本框，点空白处保存" };
     $("annotation-hint").textContent = instructions[mode] || "";
     this.restoreSelection();
@@ -251,16 +265,103 @@ export class PdfReader {
   get annotating() {
     return this.mode === "highlight" || this.mode === "text";
   }
+
+  fitWidth() {
+    this.zoom = undefined;
+    if (this.pdf) void this.render();
+  }
+
   setZoom(direction) {
     if (!this.pdf || !this.scale) return;
-    const levels = [.25, .4, .55, .7, .85, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
     this.zoom = direction > 0
-      ? levels.find((level) => level > this.scale + .014) ?? levels.at(-1)
-      : levels.findLast((level) => level < this.scale - .014) ?? levels[0];
+      ? zoomLevels.find((level) => level > this.scale + .014) ?? maxZoom
+      : zoomLevels.findLast((level) => level < this.scale - .014) ?? minZoom;
     void this.render();
   }
 
+  bindPageResize() {
+    const grip = this.resizeHandle;
+    grip.setAttribute("aria-valuemin", minZoom * 100);
+    grip.setAttribute("aria-valuemax", maxZoom * 100);
+    grip.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0 || this.pageResize || !this.page || this.renderTask) return;
+      event.preventDefault();
+      grip.focus({ preventScroll: true });
+      grip.setPointerCapture(event.pointerId);
+      this.pageResize = { id: event.pointerId, x: event.clientX, y: event.clientY, zoom: this.scale };
+      grip.dataset.active = "";
+      document.body.dataset.resizing = "pdf";
+    });
+
+    const preview = (event) => {
+      const drag = this.pageResize;
+      if (drag?.id !== event.pointerId) return;
+      const { width, height } = this.baseViewport;
+      // Project the pointer movement onto the page diagonal to preserve its proportions.
+      const delta = ((event.clientX - drag.x) * width + (event.clientY - drag.y) * height) /
+        (width * width + height * height);
+      drag.zoom = clamp(this.scale + delta, minZoom, maxZoom);
+      // Scale the canvas and overlays together, then render once at the final size.
+      this.frame.style.zoom = drag.zoom / this.scale;
+      this.updateZoomDisplay(drag.zoom);
+    };
+    grip.addEventListener("pointermove", preview);
+    grip.addEventListener("pointerup", (event) => {
+      if (this.pageResize?.id !== event.pointerId) return;
+      preview(event);
+      const zoom = this.pageResize.zoom;
+      this.cancelPageResize();
+      if (zoom === this.scale) return;
+      this.zoom = zoom;
+      void this.render();
+    });
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+      grip.addEventListener(type, (event) => {
+        if (this.pageResize?.id === event.pointerId) this.cancelPageResize();
+      });
+    }
+    window.addEventListener("blur", () => this.cancelPageResize());
+    grip.addEventListener("dblclick", () => this.fitWidth());
+    grip.addEventListener("keydown", (event) => {
+      const step = event.shiftKey ? .2 : .05;
+      const targets = {
+        ArrowRight: this.scale + step, ArrowUp: this.scale + step,
+        ArrowLeft: this.scale - step, ArrowDown: this.scale - step,
+        Home: minZoom, End: maxZoom,
+      };
+      if (event.key === "Enter") {
+        event.preventDefault();
+        this.fitWidth();
+      } else if (Object.hasOwn(targets, event.key)) {
+        event.preventDefault();
+        this.zoom = clamp(targets[event.key], minZoom, maxZoom);
+        void this.render();
+      }
+    });
+  }
+
+  cancelPageResize() {
+    const drag = this.pageResize;
+    if (!drag) return;
+    this.pageResize = undefined;
+    this.frame.style.zoom = "";
+    delete this.resizeHandle.dataset.active;
+    if (document.body.dataset.resizing === "pdf") delete document.body.dataset.resizing;
+    if (this.resizeHandle.hasPointerCapture(drag.id)) this.resizeHandle.releasePointerCapture(drag.id);
+    this.updateZoomDisplay(this.scale);
+  }
+
+  updateZoomDisplay(scale) {
+    const percent = Math.round(scale * 100);
+    this.resizeHandle.setAttribute("aria-valuenow", percent);
+    this.resizeHandle.setAttribute("aria-valuetext", `${percent}%`);
+    $("zoom-level").textContent = `${percent}%`;
+    $("zoom-out").disabled = scale <= minZoom;
+    $("zoom-in").disabled = scale >= maxZoom;
+  }
+
   async render() {
+    this.cancelPageResize();
     const pdf = this.pdf;
     const number = this.pageNumber;
     const surfaceWidth = this.surface.clientWidth;
@@ -286,7 +387,7 @@ export class PdfReader {
       const base = page.getViewport({ scale: 1 });
       const stage = getComputedStyle($("page-stage"));
       const padding = parseFloat(stage.paddingLeft) + parseFloat(stage.paddingRight);
-      const scale = this.zoom ?? Math.max(.05, Math.min(1.4, (surfaceWidth - padding - 1) / base.width));
+      const scale = this.zoom ?? clamp((surfaceWidth - padding - 1) / base.width, minZoom, maxZoom);
       const viewport = page.getViewport({ scale });
       const pixelScale = Math.min(window.devicePixelRatio || 1, 2, 4096 / Math.max(viewport.width, viewport.height), Math.sqrt(8000000 / (viewport.width * viewport.height)));
 
@@ -296,9 +397,7 @@ export class PdfReader {
       this.canvas.style.height = `${viewport.height}px`;
       this.scale = scale;
       this.baseViewport = base;
-      $("zoom-level").textContent = `${Math.round(scale * 100)}%`;
-      $("zoom-out").disabled = scale <= .25;
-      $("zoom-in").disabled = scale >= 4;
+      this.updateZoomDisplay(scale);
       this.frame.hidden = false;
       this.restoreSelection();
       this.onPage(number);
@@ -368,7 +467,7 @@ export class PdfReader {
     };
   }
 
-  startDrag(event) {
+  startDrag(event, captureTarget = this.layer) {
     if (event.button !== 0 || !event.isPrimary || !this.page) return;
     if (this.mode === "browse") {
       if (this.textLayer.contains(event.target)) {
@@ -381,13 +480,13 @@ export class PdfReader {
       if (event.pointerType !== "mouse") return;
     }
     event.preventDefault();
-    this.layer.setPointerCapture(event.pointerId);
+    captureTarget.setPointerCapture(event.pointerId);
     if (this.mode === "browse") {
       this.drag = { id: event.pointerId, kind: "pan", left: this.surface.scrollLeft, top: this.surface.scrollTop, x: event.clientX, y: event.clientY };
       this.layer.classList.add("dragging");
       return;
     }
-    this.drag = { id: event.pointerId, kind: this.mode, start: this.point(event) };
+    this.drag = { id: event.pointerId, kind: this.mode, start: this.point(event), captureTarget };
     this.paintSelection(null);
   }
 
@@ -452,9 +551,9 @@ export class PdfReader {
 
   cancelDrag() {
     if (!this.drag) return;
-    const { id, kind } = this.drag;
+    const { id, kind, captureTarget = this.layer } = this.drag;
     this.drag = undefined;
-    if (this.layer.hasPointerCapture(id)) this.layer.releasePointerCapture(id);
+    if (captureTarget.hasPointerCapture(id)) captureTarget.releasePointerCapture(id);
     this.layer.classList.remove("dragging");
     if (kind === "select") this.setMode("browse");
     else this.restoreSelection();

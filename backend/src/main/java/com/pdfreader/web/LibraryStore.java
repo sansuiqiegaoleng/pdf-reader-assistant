@@ -229,7 +229,7 @@ class LibraryStore {
     }
 
     record Annotation(String id, String kind, int page, double x, double y, Double width, Double height,
-                      Double boxWidth, String content, long updated, String revision, String color) {
+                      Double boxWidth, String content, long updated, String revision, String color, Integer fontSize) {
         static boolean validId(String id) {
             return id != null && id.matches("[a-fA-F0-9-]{36}");
         }
@@ -241,7 +241,9 @@ class LibraryStore {
                     && width > 0 && height > 0 && normalized(width) && normalized(height)))
                     && (boxWidth == null || normalized(boxWidth)) && content != null && content.length() <= 4000
                     && updated >= 0 && (revision == null || validId(revision))
-                    && (color == null || color.matches("#[0-9a-fA-F]{6}"));
+                    && (color == null || color.matches("#[0-9a-fA-F]{6}"))
+                    && (fontSize == null || (kind.equals("text")
+                    && List.of(10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48).contains(fontSize)));
         }
 
         private static boolean normalized(double value) {

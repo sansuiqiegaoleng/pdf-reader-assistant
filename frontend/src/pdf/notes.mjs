@@ -1,4 +1,4 @@
-import { annotationColors, annotationFont, annotationTextLayout } from "./annotation-text.mjs";
+import { annotationColors, annotationFont, annotationTextLayout, defaultAnnotationFontSize } from "./annotation-text.mjs";
 import { libraryDocument, saveLibraryDocument, saveLibraryAnnotation, saveLibraryCopy } from "./library.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -6,6 +6,8 @@ const svgNS = "http://www.w3.org/2000/svg";
 const labels = { highlight: "高亮", note: "便签", text: "文字" };
 const icons = { highlight: "marker", note: "note", text: "text" };
 const revisionOf = (item) => item ? String(item.revision ?? item.updated) : null;
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const pendingMoveFor = (current, id) => current.pending.find((edit) => edit.id === id && edit.checkRevision && !edit.undoing);
 let database;
 
 function withStore(mode, operation) {
@@ -59,18 +61,29 @@ export class PdfNotes {
     this.dialog = $("note-dialog");
     this.text = $("note-text");
     this.inline = $("inline-text-editor");
+    this.fontSize = defaultAnnotationFontSize;
+    this.fontSizeInput = $("annotation-font-size");
+    this.fontSizeInput.value = this.fontSize;
+    this.fontSizeInput.addEventListener("change", () => this.setFontSize());
     this.inlineRequest = 0;
     this.pendingDocuments = new Set();
     this.pendingCopies = new Set();
     window.addEventListener("beforeunload", (event) => {
+      const session = this.inlineSession;
       if (this.pendingDocuments.size || this.pendingCopies.size ||
-          (this.inlineSession && this.inline.value.trim() !== this.inlineSession.annotation.content)) {
+          (session && (this.inline.value.trim() !== session.annotation.content ||
+            session.fontSize !== (session.annotation.fontSize ?? defaultAnnotationFontSize)))) {
         event.preventDefault();
         event.returnValue = true;
       }
     });
     this.inline.addEventListener("input", () => this.updateInline());
-    this.inline.addEventListener("blur", () => this.finishInline(true));
+    this.inline.addEventListener("blur", (event) => {
+      if (event.relatedTarget !== this.fontSizeInput) this.finishInline(true);
+    });
+    this.fontSizeInput.addEventListener("blur", (event) => {
+      if (event.relatedTarget !== this.inline) this.finishInline(true);
+    });
     this.inline.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape" || (event.key === "Enter" && event.ctrlKey)) {
@@ -82,8 +95,13 @@ export class PdfNotes {
     });
     document.addEventListener("pointerdown", (event) => {
       if (!this.inlineSession || event.target === this.inline || event.button !== 0) return;
+      if (event.target.closest("#annotation-size")) {
+        if (event.target !== this.fontSizeInput) event.preventDefault();
+        this.fontSizeInput.focus({ preventScroll: true });
+        return;
+      }
       if (event.target.closest(".annotation-marker, .notes-list button")) {
-        // The annotation's click handler commits the active box before continuing.
+        // Keep the active box open until the other annotation is clicked or moved.
         event.preventDefault();
         return;
       }
@@ -94,6 +112,21 @@ export class PdfNotes {
       }
       this.finishInline(true);
     }, true);
+    this.layer.addEventListener("pointerdown", (event) => this.startMove(event));
+    this.layer.addEventListener("pointermove", (event) => this.moveMarker(event));
+    this.layer.addEventListener("pointerup", (event) => this.finishMove(event));
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+      this.layer.addEventListener(type, (event) => {
+        if (this.move?.pointerId === event.pointerId) this.cancelMove();
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.move) {
+        event.preventDefault();
+        this.cancelMove();
+      }
+    }, true);
+    window.addEventListener("blur", () => this.cancelMove());
     this.menu = $("annotation-menu");
     this.reader.frame.addEventListener("contextmenu", (event) => this.openMenu(event));
     $("notes-list").addEventListener("contextmenu", (event) => this.openMenu(event));
@@ -184,6 +217,7 @@ export class PdfNotes {
   }
 
   beforeClose() {
+    this.cancelMove();
     this.finishInline(true);
     return this.current?.operations;
   }
@@ -237,6 +271,7 @@ export class PdfNotes {
   }
 
   exitMode() {
+    this.cancelMove();
     this.inlineRequest++;
     this.finishInline(false);
     this.closeMenu();
@@ -245,6 +280,7 @@ export class PdfNotes {
 
   activate(tool) {
     if (!this.current?.ready) return;
+    this.cancelMove();
     this.inlineRequest++;
     this.finishInline(true);
     this.startAnnotating();
@@ -269,6 +305,16 @@ export class PdfNotes {
     }
   }
 
+  setFontSize() {
+    const size = Number(this.fontSizeInput.value);
+    const session = this.inlineSession;
+    if (!session || !session.current.items.has(session.annotation.id)) this.fontSize = size;
+    if (session) {
+      session.fontSize = size;
+      this.updateInline();
+    }
+  }
+
   create(geometry) {
     const current = this.current;
     if (!current?.ready) return;
@@ -279,6 +325,7 @@ export class PdfNotes {
       color: color === annotationColors[geometry.kind] ? null : color,
       content: "", updated: Date.now(),
     };
+    if (annotation.kind === "text") annotation.fontSize = this.fontSize;
     if (annotation.kind === "highlight") {
       void this.change(current, annotation, false);
     } else {
@@ -292,10 +339,16 @@ export class PdfNotes {
     return result;
   }
 
-  change(current, annotation, remove) {
+  change(current, annotation, remove, { checkRevision = false } = {}) {
     const { id } = annotation;
     const after = remove ? null : { ...annotation, revision: crypto.randomUUID() };
-    return this.enqueueEdit(current, { id, after, before: current.items.get(id) });
+    const before = current.items.get(id);
+    const edit = { id, after, before };
+    if (checkRevision) {
+      edit.checkRevision = true;
+      edit.expectedRevision = revisionOf(before);
+    }
+    return this.enqueueEdit(current, edit);
   }
 
   undo() {
@@ -304,7 +357,7 @@ export class PdfNotes {
     const step = current.undo.at(-1);
     if (!step) return;
     void this.enqueueEdit(current, {
-      id: step.id, after: step.before, checkRevision: true, expectedRevision: revisionOf(step.after),
+      id: step.id, after: step.before, undoing: true, checkRevision: true, expectedRevision: revisionOf(step.after),
     });
   }
 
@@ -322,7 +375,7 @@ export class PdfNotes {
   async flushEdits(current) {
     current.storageError = "";
     while (current.pending.length) {
-      const { before, ...edit } = current.pending[0];
+      const { before, undoing, ...edit } = current.pending[0];
       let result;
       try {
         result = await saveLibraryAnnotation(current.id, edit);
@@ -332,10 +385,10 @@ export class PdfNotes {
         break;
       }
       current.pending.shift();
-      if (edit.checkRevision) {
-        current.undo.pop();
-        if (!result.applied) current.exportStatus = "这条批注已在其他标签页更新";
-      } else {
+      if (undoing) current.undo.pop();
+      if (!result.applied) {
+        current.exportStatus = "这条批注已在其他标签页更新";
+      } else if (!undoing) {
         const previous = revisionOf(result.before) === revisionOf(edit.after) ? before : result.before;
         if (previous || edit.after) current.undo.push({ id: edit.id, before: previous ?? null, after: edit.after });
         if (current.undo.length > 100) current.undo.shift();
@@ -446,7 +499,13 @@ export class PdfNotes {
     if (this.current !== current || request !== this.inlineRequest || this.dialog.open ||
       this.reader.pageNumber !== annotation.page || this.reader.frame.hidden) return;
 
-    this.inlineSession = { current, annotation };
+    const fontSize = annotation.fontSize ?? defaultAnnotationFontSize;
+    this.inlineSession = { current, annotation, fontSize };
+    if (this.reader.mode !== "text") {
+      this.reader.setMode("text");
+      this.setColor(this.colors.text);
+    }
+    this.fontSizeInput.value = fontSize;
     this.inline.value = annotation.content;
     this.inline.hidden = false;
     this.marker(annotation.id)?.setAttribute("hidden", "");
@@ -461,10 +520,86 @@ export class PdfNotes {
     return this.layer.querySelector('[data-annotation-id="' + CSS.escape(id) + '"]');
   }
 
+  selectMarker(id) {
+    if (this.located && this.located !== id) this.marker(this.located)?.classList.remove("located");
+    this.located = id;
+    this.marker(id)?.classList.add("located");
+  }
+
+  startMove(event) {
+    const current = this.current;
+    if (this.move || !event.isPrimary || event.button !== 0 || !current?.ready || this.dialog.open) return;
+    const marker = event.target.closest(".annotation-marker");
+    const item = current.items.get(marker?.dataset.annotationId);
+    if (!item || item.page !== this.reader.pageNumber || current.pending.some((edit) => edit.id === item.id)) return;
+    if (this.reader.mode === "highlight" && item.kind === "highlight" && this.located !== item.id) {
+      this.reader.startDrag(event, marker);
+      return;
+    }
+    const layer = this.layer.getBoundingClientRect();
+    const bounds = marker.getBoundingClientRect();
+    this.move = {
+      current, item, marker, layer, bounds, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY,
+      dx: 0, dy: 0, moved: false, renderSequence: this.reader.renderSequence,
+      x: parseFloat(marker.style.left) / 100,
+      y: parseFloat(marker.style.top) / 100,
+      margin: item.kind === "text" ? parseFloat(marker.style.padding) : 0,
+    };
+    marker.setPointerCapture(event.pointerId);
+  }
+
+  moveMarker(event) {
+    const move = this.move;
+    if (move?.pointerId !== event.pointerId) return;
+    const { item, marker, layer, bounds, margin } = move;
+    const dx = event.clientX - move.clientX;
+    const dy = event.clientY - move.clientY;
+    if (!move.moved) {
+      if (Math.hypot(dx, dy) < 4) return;
+      move.moved = true;
+      this.selectMarker(item.id);
+      marker.classList.add("moving");
+    }
+    const currentLayer = this.layer.getBoundingClientRect();
+    move.dx = clamp(dx + layer.left - currentLayer.left, layer.left + margin - bounds.left, layer.right - margin - bounds.right);
+    move.dy = clamp(dy + layer.top - currentLayer.top, layer.top + margin - bounds.top, layer.bottom - margin - bounds.bottom);
+    marker.style.translate = `${move.dx}px ${move.dy}px`;
+  }
+
+  finishMove(event) {
+    const move = this.move;
+    if (move?.pointerId !== event.pointerId) return;
+    this.moveMarker(event);
+    this.cancelMove();
+    const { current, item, layer, dx, dy } = move;
+    if (!move.moved || Math.hypot(dx, dy) < .01 || current !== this.current || item.page !== this.reader.pageNumber) return;
+    this.finishInline(true);
+    const updated = {
+      ...item,
+      x: clamp(move.x + dx / layer.width, 0, 1),
+      y: clamp(move.y + dy / layer.height, 0, 1),
+      updated: Date.now(),
+    };
+    // Keep the visible width when moving a text box that was clipped by the page edge.
+    const visibleWidth = parseFloat(move.marker.style.width) / layer.width;
+    if (item.kind === "text" && visibleWidth < item.boxWidth - .001) updated.boxWidth = visibleWidth;
+    void this.change(current, updated, false, { checkRevision: true });
+  }
+
+  cancelMove(repaint = true) {
+    if (!this.move) return;
+    const { marker, pointerId, repaintPending } = this.move;
+    this.move = undefined;
+    marker.style.translate = "";
+    marker.classList.remove("moving");
+    if (marker.hasPointerCapture(pointerId)) marker.releasePointerCapture(pointerId);
+    if (repaint && repaintPending) requestAnimationFrame(() => this.paintPage());
+  }
+
   updateInline() {
     const viewport = this.reader.baseViewport;
     if (!this.inlineSession || !viewport) return;
-    const item = { ...this.inlineSession.annotation, content: this.inline.value };
+    const item = { ...this.inlineSession.annotation, content: this.inline.value, fontSize: this.inlineSession.fontSize };
     const layout = annotationTextLayout(item, viewport, { editing: true });
     positionText(this.inline, layout, viewport, this.reader.scale);
     this.inline.style.color = item.color ?? "";
@@ -475,18 +610,22 @@ export class PdfNotes {
     const session = this.inlineSession;
     if (!session) return;
     this.inlineSession = undefined;
-    const { current, annotation } = session;
+    const { current, annotation, fontSize } = session;
     const content = this.inline.value.trim();
     this.inline.hidden = true;
     this.inline.value = "";
+    this.fontSizeInput.value = this.fontSize;
     this.marker(annotation.id)?.removeAttribute("hidden");
-    if (save && content && content !== annotation.content) {
-      void this.change(current, { ...annotation, content, updated: Date.now() }, false);
+    const resized = fontSize !== (annotation.fontSize ?? defaultAnnotationFontSize);
+    if (save && content && (content !== annotation.content || resized)) {
+      const updated = { ...annotation, content, updated: Date.now() };
+      if (resized) updated.fontSize = fontSize;
+      void this.change(current, updated, false);
     }
   }
 
   openEditor(annotation) {
-    if (!this.current?.ready || this.dialog.open) return;
+    if (!this.current?.ready || this.dialog.open || pendingMoveFor(this.current, annotation.id)) return;
     if (annotation.kind === "text") {
       void this.editInline(annotation);
       return;
@@ -549,13 +688,24 @@ export class PdfNotes {
   }
 
   paintPage() {
+    const current = this.current;
     const page = this.reader.pageNumber;
+    const move = this.move;
+    if (move && move.current === current && move.item.page === page && move.renderSequence === this.reader.renderSequence &&
+      revisionOf(current.items.get(move.item.id)) === revisionOf(move.item)) {
+      move.repaintPending = true;
+      this.updateInline();
+      return;
+    }
+    this.cancelMove(false);
     if (this.inlineSession && this.inlineSession.annotation.page !== page) this.finishInline(true);
-    const visible = Array.from(this.current?.items.values() ?? []).filter((item) => item.page === page);
-    if (this.dialog.open && this.editing?.page === page && !this.current.items.has(this.editing.id)) {
+    const visible = Array.from(current?.items.values() ?? []).filter((item) => item.page === page);
+    if (this.dialog.open && this.editing?.page === page && !current.items.has(this.editing.id)) {
       visible.push(this.editing);
     }
-    this.layer.replaceChildren(...visible.map((item) => {
+    this.layer.replaceChildren(...visible.map((saved) => {
+      const pending = pendingMoveFor(current, saved.id);
+      const item = pending?.expectedRevision === revisionOf(saved) ? pending.after : saved;
       const marker = document.createElement("button");
       marker.type = "button";
       marker.dataset.annotationId = item.id;
@@ -578,10 +728,15 @@ export class PdfNotes {
       } else {
         marker.append(icon("note"));
       }
-      const description = item.content ? item.content.slice(0, 120) : "编辑" + annotationLabel(item.kind);
+      const description = item.content ? item.content.slice(0, 120) : annotationLabel(item.kind);
       marker.setAttribute("aria-label", description);
-      marker.title = description;
-      marker.addEventListener("click", () => this.openEditor(item));
+      marker.title = description + "\n拖动移动，双击编辑";
+      marker.addEventListener("click", (event) => {
+        this.finishInline(true);
+        this.selectMarker(item.id);
+        if (event.detail === 0) this.openEditor(saved);
+      });
+      marker.addEventListener("dblclick", () => this.openEditor(saved));
       return marker;
     }));
     this.updateInline();

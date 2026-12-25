@@ -79,7 +79,7 @@ async function textAppearance(document, viewport, item) {
     BBox: [0, 0, rect[2] - rect[0], rect[3] - rect[1]],
     Resources: { XObject: { NoteText: image.ref }, Font: { Helv: fallbackFont.ref } },
   });
-  return { rect, appearance: { N: context.register(stream) } };
+  return { rect, fontSize: box.fontSize, appearance: { N: context.register(stream) } };
 }
 
 export async function writeAnnotations(file, pdfReader, items) {
@@ -100,7 +100,7 @@ export async function writeAnnotations(file, pdfReader, items) {
     const page = document.getPage(item.page - 1);
     const viewport = viewports.get(item.page);
     const geometry = item.kind === "text" ? await textAppearance(document, viewport, item) : toPdfCoordinates(viewport, item);
-    const { rect, quadPoints, appearance } = geometry;
+    const { rect, quadPoints, fontSize, appearance } = geometry;
     const color = item.color ? pdfRgb(item.color) : yellow;
     const annotation = {
       Type: "Annot",
@@ -118,7 +118,7 @@ export async function writeAnnotations(file, pdfReader, items) {
       annotation.Open = false;
     } else if (item.kind === "text") {
       delete annotation.C;
-      annotation.DA = PDFString.of("/Helv 16 Tf " + (item.color ? color.join(" ") : "0.45 0.16 0.34") + " rg");
+      annotation.DA = PDFString.of(`/Helv ${Number(fontSize.toFixed(3))} Tf ${item.color ? color.join(" ") : "0.45 0.16 0.34"} rg`);
       annotation.BS = { W: 0 };
       annotation.AP = appearance;
     } else {

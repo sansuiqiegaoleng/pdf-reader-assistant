@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from "vue";
 import AnswerBody from "./AnswerBody.vue";
+import { annotationFontSizes } from "../pdf/annotation-text.mjs";
 
 defineProps({ translation: Object, expanded: Boolean });
 const emit = defineEmits(["open", "open-stored", "toggle-expanded", "dismiss-translation", "configure-translation", "retry-translation"]);
@@ -67,6 +68,26 @@ function openStored(entry) {
         <input hidden id="file-input" ref="fileInput" @change="fileSelected" type="file" accept="application/pdf,.pdf">
       </div>
 
+      <div id="annotation-tools" class="annotation-tools" aria-label="批注工具" hidden>
+        <div id="annotation-palette" class="annotation-color" role="group" aria-label="批注颜色">
+          <span>颜色</span>
+          <button id="default-annotation-color" type="button" class="color-swatch" data-color=""
+            title="默认颜色" aria-label="默认颜色" aria-pressed="true"></button>
+          <button v-for="preset in presetColors" :key="preset.value" type="button" class="color-swatch"
+            :data-color="preset.value" :style="{ '--swatch-color': preset.value }"
+            :title="preset.name" :aria-label="preset.name" aria-pressed="false"></button>
+          <input id="annotation-color" type="color" title="自定义颜色" aria-label="自定义颜色">
+        </div>
+        <label id="annotation-size" class="annotation-size" hidden>
+          字号
+          <select id="annotation-font-size" aria-label="批注字号">
+            <option v-for="size in annotationFontSizes" :key="size" :value="size">{{ size }} 磅</option>
+          </select>
+        </label>
+        <span id="annotation-hint"></span>
+        <button id="undo-note" class="tool undo-note" type="button" title="撤销上一步批注" disabled><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
+      </div>
+
       <div class="reader-content">
         <div id="reader-surface" class="reader-surface" tabindex="-1">
           <div id="empty-reader" class="empty-reader">
@@ -90,14 +111,18 @@ function openStored(entry) {
             </div>
           </div>
           <div id="page-stage" class="page-stage" hidden>
-            <div id="page-frame" class="page-frame" hidden>
-              <canvas id="page-canvas" aria-label="PDF 页面"></canvas>
-              <div id="selection-layer" class="selection-layer" data-mode="browse">
-                <div id="pdf-text-layer" class="textLayer"></div>
-                <div id="selection-box" class="selection-box" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <div class="page-sheet">
+              <div id="page-frame" class="page-frame" hidden>
+                <canvas id="page-canvas" aria-label="PDF 页面"></canvas>
+                <div id="selection-layer" class="selection-layer" data-mode="browse">
+                  <div id="pdf-text-layer" class="textLayer"></div>
+                  <div id="selection-box" class="selection-box" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+                </div>
+                <div id="annotation-layer" class="annotation-layer" data-mode="browse" aria-label="本页批注"></div>
+                <textarea id="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
               </div>
-              <div id="annotation-layer" class="annotation-layer" data-mode="browse" aria-label="本页批注"></div>
-              <textarea id="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
+              <div id="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="PDF 页面缩放" aria-controls="page-frame"
+                title="拖动缩放 PDF，双击适应宽度"></div>
             </div>
           </div>
           <div id="reader-notice" class="reader-notice" role="status" hidden></div>
@@ -122,19 +147,6 @@ function openStored(entry) {
       </div>
 
       <div id="reader-toolbar" class="reader-toolbar">
-        <div id="annotation-tools" class="annotation-tools" aria-label="批注工具" hidden>
-          <div id="annotation-palette" class="annotation-color" role="group" aria-label="批注颜色">
-            <span>颜色</span>
-            <button id="default-annotation-color" type="button" class="color-swatch" data-color=""
-              title="默认颜色" aria-label="默认颜色" aria-pressed="true"></button>
-            <button v-for="preset in presetColors" :key="preset.value" type="button" class="color-swatch"
-              :data-color="preset.value" :style="{ '--swatch-color': preset.value }"
-              :title="preset.name" :aria-label="preset.name" aria-pressed="false"></button>
-            <input id="annotation-color" type="color" title="自定义颜色" aria-label="自定义颜色">
-          </div>
-          <span id="annotation-hint">拖动框出要高亮的区域</span>
-          <button id="undo-note" class="tool undo-note" title="撤销上一步批注" disabled><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
-        </div>
         <footer id="reader-tools" class="reader-tools" v-show="!expanded" hidden>
           <div class="reader-tools-start">
             <span class="reader-shortcuts"><kbd>Ctrl</kbd> 拖框提问 <span aria-hidden="true">·</span> <kbd>Ctrl+M</kbd> 高亮 <span aria-hidden="true">·</span> <kbd>Ctrl+N</kbd> 文字</span>

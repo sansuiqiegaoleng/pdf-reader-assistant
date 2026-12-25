@@ -1,12 +1,14 @@
 export const annotationColors = { highlight: "#ffd854", text: "#722a57" };
 export const annotationFont = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
+export const defaultAnnotationFontSize = 16;
+export const annotationFontSizes = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
 const measure = document.createElement("canvas").getContext("2d");
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function annotationTextLayout(item, viewport, { editing = false } = {}) {
   const { width: pageWidth, height: pageHeight } = viewport;
   const margin = Math.min(4, pageWidth / 12, pageHeight / 12);
-  let fontSize = Math.min(16, pageWidth / 8, pageHeight / 6);
+  let fontSize = Math.min(item.fontSize ?? defaultAnnotationFontSize, pageWidth / 8, pageHeight / 6);
   const hasBox = Number.isFinite(item.boxWidth);
   const minimumWidth = Math.min(pageWidth * .22, 3 * fontSize + 2 * margin);
   const rightInset = hasBox ? minimumWidth + margin : pageWidth * .22;

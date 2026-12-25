@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, ref, watch } from "vue";
+import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import AnswerBody from "./AnswerBody.vue";
 
 const props = defineProps({
@@ -14,12 +14,28 @@ const question = defineModel({ type: String, required: true });
 const emit = defineEmits(["submit", "stop", "remove", "jump"]);
 const scroll = ref(null);
 const textarea = ref(null);
+let resizeObserver;
 
-watch([question, () => props.visible], () => {
-  if (!textarea.value) return;
-  textarea.value.style.height = "auto";
-  textarea.value.style.height = Math.min(textarea.value.scrollHeight, 110) + "px";
-}, { flush: "post" });
+function resizeQuestion() {
+  const field = textarea.value;
+  if (!field?.offsetWidth) return;
+  field.style.height = "auto";
+  field.style.height = field.scrollHeight + "px";
+}
+
+watch([question, () => props.visible], resizeQuestion, { flush: "post" });
+onMounted(() => {
+  const field = textarea.value;
+  let previousWidth = 0;
+  resizeObserver = new ResizeObserver(() => {
+    const width = field.offsetWidth;
+    if (width === previousWidth) return;
+    previousWidth = width;
+    resizeQuestion();
+  });
+  resizeObserver.observe(field, { box: "border-box" });
+});
+onUnmounted(() => resizeObserver?.disconnect());
 
 function handleEnter(event) {
   if (event.shiftKey || event.isComposing || event.keyCode === 229) return;
