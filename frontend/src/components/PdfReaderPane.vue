@@ -1,10 +1,27 @@
 <script setup>
-import { ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
+import AnnotationDialog from "./AnnotationDialog.vue";
 import AnswerBody from "./AnswerBody.vue";
+import NotesPanel from "./NotesPanel.vue";
 import { annotationFontSizes } from "../pdf/annotation-text.mjs";
+import { librarySource } from "../pdf/library.mjs";
+import { PdfNotes } from "../pdf/notes.mjs";
+import { PdfReader } from "../pdf/reader.mjs";
 
-defineProps({ translation: Object, expanded: Boolean });
-const emit = defineEmits(["open", "open-stored", "toggle-expanded", "dismiss-translation", "configure-translation", "retry-translation"]);
+const props = defineProps({ document: Object, active: Boolean, translation: Object, expanded: Boolean });
+const emit = defineEmits([
+  "register", "activate", "close", "loaded", "annotation-count", "start-annotating", "show-reader",
+  "selection", "cancel-selection", "text-selection", "configure-translation", "retry-translation",
+]);
+const root = ref(null);
+const sidebar = ref(null);
+const floating = ref(null);
+const frameId = useId();
+const translationId = useId();
+const sourceRequest = new AbortController();
+let reader;
+let notes;
+
 const presetColors = [
   { name: "红色", value: "#d34a4a" },
   { name: "橙色", value: "#e28130" },
@@ -13,125 +30,129 @@ const presetColors = [
   { name: "紫色", value: "#8555ba" },
   { name: "黑色", value: "#222222" },
 ];
-const fileInput = ref(null);
-const libraryDialog = ref(null);
-const documents = ref([]);
-const libraryStatus = ref("");
 
-async function showLibrary() {
-  documents.value = [];
-  libraryStatus.value = "正在读取资料…";
-  libraryDialog.value.showModal();
+function activate(event) {
+  if (!event.target.closest(".document-close") && !props.document.closing) emit("activate");
+}
+
+async function openDocument() {
+  const { entry, file } = props.document;
+  if (!entry) {
+    await reader.open(file);
+    return;
+  }
+  reader.notice("正在读取项目资料…");
   try {
-    const response = await fetch("/api/library");
-    if (!response.ok) throw new Error();
-    documents.value = await response.json();
-    libraryStatus.value = documents.value.length ? "" : "还没有保存的 PDF。";
+    const source = await librarySource(entry, sourceRequest.signal);
+    if (!sourceRequest.signal.aborted) await reader.open(source, entry.id);
   } catch {
-    libraryStatus.value = "无法读取项目资料，请重试。";
+    if (!sourceRequest.signal.aborted) reader.notice("无法读取这份 PDF，请从资料重新打开。");
   }
 }
 
-function pickPdf() {
-  fileInput.value.click();
+async function prepareClose() {
+  notes.deactivate();
+  await notes.current?.operations;
+  if (notes.current?.pending.length) {
+    reader.notice("有批注尚未保存，请重试保存后再关闭。");
+    return false;
+  }
+  return true;
 }
 
-function fileSelected(event) {
-  const file = event.target.files[0];
-  event.target.value = "";
-  if (file) emit("open", file);
-}
+onMounted(() => {
+  reader = new PdfReader({
+    root: root.value,
+    isActive: () => props.active && !props.document.closing,
+    onSelection: (rectangle, capture) => emit("selection", rectangle, capture),
+    onCancelSelection: () => emit("cancel-selection"),
+    onTextSelection: (text) => emit("text-selection", text),
+    onAnnotation: (geometry) => notes.create(geometry),
+    startAnnotation: (tool) => notes.activate(tool),
+    stopAnnotation: () => notes.exitMode(),
+    onPage: () => notes.paintPage(),
+    onOpen: (file, pdf, fingerprint, storedId) => {
+      emit("loaded", pdf.numPages);
+      notes.open(file, pdf, fingerprint, storedId);
+    },
+  });
+  notes = new PdfNotes({
+    reader,
+    sidebar: sidebar.value.$el,
+    floating: floating.value,
+    startAnnotating: () => emit("start-annotating"),
+    showReader: () => {
+      emit("show-reader");
+      return nextTick();
+    },
+    onCount: (count) => emit("annotation-count", count),
+  });
+  emit("register", { reader, notes, prepareClose });
+  void openDocument();
+});
 
-function openStored(entry) {
-  libraryDialog.value.close();
-  emit("open-stored", entry);
-}
+onBeforeUnmount(() => {
+  sourceRequest.abort();
+  if (reader) reader.destroy(notes.destroy());
+});
 </script>
 
 <template>
-<section id="reader-pane" class="reader" :class="{ 'reader-expanded': expanded }" aria-label="PDF 文档">
-      <div class="reader-header" :class="{ 'reader-header-compact': expanded }">
-        <div class="file-info">
-          <span v-show="!expanded" class="file-icon"><svg class="icon"><use href="#i-file"/></svg></span>
-          <div class="file-label"><span id="file-name">PDF 文档</span><small v-show="!expanded" id="file-detail">尚未打开文件</small></div>
-        </div>
-        <output id="reader-mode" class="reader-mode" aria-label="当前模式" data-mode="browse">浏览</output>
-        <div v-show="!expanded" class="reader-file-actions">
-          <button id="open-library" @click="showLibrary" class="button" type="button">资料</button>
-          <button id="open-file" @click="pickPdf" class="button open-file" type="button"><svg class="icon"><use href="#i-folder"/></svg>打开 PDF</button>
-        </div>
-        <button id="toggle-reader-fullscreen" type="button" class="tool icon-only reader-fullscreen-button"
-          :title="expanded ? '退出左侧全屏' : '左侧全屏'"
-          :aria-label="expanded ? '退出左侧全屏' : '左侧全屏'" @click="emit('toggle-expanded')">
-          <svg class="icon"><use :href="expanded ? '#i-fullscreen-exit' : '#i-fullscreen'"/></svg>
-        </button>
-        <input hidden id="file-input" ref="fileInput" @change="fileSelected" type="file" accept="application/pdf,.pdf">
-      </div>
-
-      <div id="annotation-tools" class="annotation-tools" aria-label="批注工具" hidden>
-        <div id="annotation-palette" class="annotation-color" role="group" aria-label="批注颜色">
+  <article ref="root" class="reader-document" :data-active="active" :aria-label="document.name"
+    @pointerdown.capture="activate" @focusin="activate">
+    <header class="document-header">
+      <button type="button" class="document-title" :aria-pressed="active" :title="document.name" @click="emit('activate')">
+        <span>{{ document.name }}</span>
+      </button>
+      <small v-if="document.pageCount" class="document-detail">共 {{ document.pageCount }} 页</small>
+      <output :hidden="!document.pageCount" data-part="reader-mode" class="reader-mode" aria-label="当前模式" data-mode="browse">浏览</output>
+      <button type="button" class="tool icon-only document-close" :aria-label="'关闭 ' + document.name" title="关闭文档"
+        :disabled="document.closing" @click="emit('close')"><svg class="icon"><use href="#i-close"/></svg></button>
+    </header>
+    <div class="document-body" :inert="document.closing">
+      <div data-part="annotation-tools" class="annotation-tools" aria-label="批注工具" hidden>
+        <div data-part="annotation-palette" class="annotation-color" role="group" aria-label="批注颜色">
           <span>颜色</span>
-          <button id="default-annotation-color" type="button" class="color-swatch" data-color=""
+          <button data-part="default-annotation-color" type="button" class="color-swatch" data-color=""
             title="默认颜色" aria-label="默认颜色" aria-pressed="true"></button>
           <button v-for="preset in presetColors" :key="preset.value" type="button" class="color-swatch"
             :data-color="preset.value" :style="{ '--swatch-color': preset.value }"
             :title="preset.name" :aria-label="preset.name" aria-pressed="false"></button>
-          <input id="annotation-color" type="color" title="自定义颜色" aria-label="自定义颜色">
+          <input data-part="annotation-color" type="color" title="自定义颜色" aria-label="自定义颜色">
         </div>
-        <label id="annotation-size" class="annotation-size" hidden>
+        <label data-part="annotation-size" class="annotation-size" hidden>
           字号
-          <select id="annotation-font-size" aria-label="批注字号">
+          <select data-part="annotation-font-size" aria-label="批注字号">
             <option v-for="size in annotationFontSizes" :key="size" :value="size">{{ size }} 磅</option>
           </select>
         </label>
-        <span id="annotation-hint"></span>
-        <button id="undo-note" class="tool undo-note" type="button" title="撤销上一步批注" disabled><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
+        <span data-part="annotation-hint"></span>
+        <button data-part="undo-note" class="tool undo-note" type="button" title="撤销上一步批注" disabled><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
       </div>
 
       <div class="reader-content">
-        <div id="reader-surface" class="reader-surface" tabindex="-1">
-          <div id="empty-reader" class="empty-reader">
-            <div class="upload-card">
-              <div class="paper-art" aria-hidden="true">
-                <div class="paper-orbit"></div><div class="paper paper-back"></div>
-                <div class="paper paper-front">
-                  <div class="paper-fold"></div>
-                  <div class="paper-stroke stroke-title"></div><div class="paper-stroke stroke-one"></div><div class="paper-stroke stroke-two"></div>
-                  <div class="paper-chart"><i></i><i></i><i></i><i></i></div>
-                  <div class="paper-stroke stroke-three"></div><div class="paper-stroke stroke-four"></div>
-                  <div class="paper-crop"><i></i><i></i><i></i><i></i></div>
-                </div>
-                <div class="paper-badge"><svg class="icon"><use href="#i-spark"/></svg></div>
-                <div class="paper-dot"></div>
-              </div>
-              <h2>打开一份 PDF</h2>
-              <p>把文件拖到这里，或从本机选择。</p>
-              <button id="upload-button" @click="pickPdf" class="button primary"><svg class="icon"><use href="#i-upload"/></svg>选择 PDF 文件</button>
-              <button @click="showLibrary" class="button" type="button">打开资料</button>
-            </div>
-          </div>
-          <div id="page-stage" class="page-stage" hidden>
+        <div data-part="reader-surface" class="reader-surface" tabindex="-1">
+          <div data-part="page-stage" class="page-stage" hidden>
             <div class="page-sheet">
-              <div id="page-frame" class="page-frame" hidden>
-                <canvas id="page-canvas" aria-label="PDF 页面"></canvas>
-                <div id="selection-layer" class="selection-layer" data-mode="browse">
-                  <div id="pdf-text-layer" class="textLayer"></div>
-                  <div id="selection-box" class="selection-box" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div :id="frameId" data-part="page-frame" class="page-frame" hidden>
+                <canvas data-part="page-canvas" aria-label="PDF 页面"></canvas>
+                <div data-part="selection-layer" class="selection-layer" data-mode="browse">
+                  <div data-part="pdf-text-layer" class="textLayer"></div>
+                  <div data-part="selection-box" class="selection-box" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
                 </div>
-                <div id="annotation-layer" class="annotation-layer" data-mode="browse" aria-label="本页批注"></div>
-                <textarea id="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
+                <div data-part="annotation-layer" class="annotation-layer" data-mode="browse" aria-label="本页批注"></div>
+                <textarea data-part="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
               </div>
-              <div id="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="PDF 页面缩放" aria-controls="page-frame"
+              <div data-part="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="PDF 页面缩放" :aria-controls="frameId"
                 title="拖动缩放 PDF，双击适应宽度"></div>
             </div>
           </div>
-          <div id="reader-notice" class="reader-notice" role="status" hidden></div>
-          <div class="drop-overlay" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg>松开以打开 PDF</div>
+          <div data-part="reader-notice" class="reader-notice" role="status" hidden></div>
         </div>
-        <section v-if="translation" class="translation-card" aria-labelledby="translation-heading" lang="zh-CN">
+        <section v-if="translation" class="translation-card" :aria-labelledby="translationId" lang="zh-CN">
           <header>
-            <h2 id="translation-heading">中文翻译</h2>
-            <button type="button" class="tool icon-only" aria-label="关闭翻译" @click="emit('dismiss-translation')">
+            <h2 :id="translationId">中文翻译</h2>
+            <button type="button" class="tool icon-only" aria-label="关闭翻译" @click="reader.clearTextSelection()">
               <svg class="icon"><use href="#i-close"/></svg>
             </button>
           </header>
@@ -146,8 +167,8 @@ function openStored(entry) {
         </section>
       </div>
 
-      <div id="reader-toolbar" class="reader-toolbar">
-        <footer id="reader-tools" class="reader-tools" v-show="!expanded" hidden>
+      <div data-part="reader-toolbar" class="reader-toolbar">
+        <footer data-part="reader-tools" class="reader-tools" v-show="!expanded" hidden>
           <div class="reader-tools-start">
             <span class="reader-shortcuts"><kbd>Ctrl</kbd> 拖框提问 <span aria-hidden="true">·</span> <kbd>Ctrl+M</kbd> 高亮 <span aria-hidden="true">·</span> <kbd>Ctrl+N</kbd> 文字</span>
             <details class="reader-help">
@@ -158,33 +179,27 @@ function openStored(entry) {
               </div>
             </details>
           </div>
-          <nav id="reader-pagination" class="reader-pagination" aria-label="PDF 翻页">
-            <form id="page-form" class="tool-group page-group">
-              <button type="button" id="prev-page" class="tool icon-only" aria-label="上一页" aria-keyshortcuts="ArrowUp ArrowLeft" title="上一页（↑ 或 ←）"><svg class="icon"><use href="#i-left"/></svg></button>
-              <input id="page-number" aria-label="当前页，回车跳转" type="number" min="1" value="1"><span class="page-total">/ <span id="page-total">1</span></span>
-              <button type="button" id="next-page" class="tool icon-only" aria-label="下一页" aria-keyshortcuts="ArrowDown ArrowRight" title="下一页（↓ 或 →）"><svg class="icon"><use href="#i-right"/></svg></button>
+          <nav data-part="reader-pagination" class="reader-pagination" aria-label="PDF 翻页">
+            <form data-part="page-form" class="tool-group page-group">
+              <button type="button" data-part="prev-page" class="tool icon-only" aria-label="上一页" aria-keyshortcuts="ArrowUp ArrowLeft" title="上一页（↑ 或 ←）"><svg class="icon"><use href="#i-left"/></svg></button>
+              <input data-part="page-number" aria-label="当前页，回车跳转" type="number" min="1" value="1"><span class="page-total">/ <span data-part="page-total">1</span></span>
+              <button type="button" data-part="next-page" class="tool icon-only" aria-label="下一页" aria-keyshortcuts="ArrowDown ArrowRight" title="下一页（↓ 或 →）"><svg class="icon"><use href="#i-right"/></svg></button>
             </form>
           </nav>
           <div class="tool-group zoom-group" aria-label="缩放">
-            <button id="zoom-out" class="tool icon-only" aria-label="缩小" title="缩小"><svg class="icon"><use href="#i-minus"/></svg></button>
-            <output id="zoom-level">100%</output>
-            <button id="zoom-in" class="tool icon-only" aria-label="放大" title="放大"><svg class="icon"><use href="#i-plus"/></svg></button>
-            <button id="zoom-fit" class="tool icon-only" aria-label="适应宽度" title="适应宽度"><svg class="icon"><use href="#i-fit"/></svg></button>
+            <button data-part="zoom-out" class="tool icon-only" aria-label="缩小" title="缩小"><svg class="icon"><use href="#i-minus"/></svg></button>
+            <output data-part="zoom-level">100%</output>
+            <button data-part="zoom-in" class="tool icon-only" aria-label="放大" title="放大"><svg class="icon"><use href="#i-plus"/></svg></button>
+            <button data-part="zoom-fit" class="tool icon-only" aria-label="适应宽度" title="适应宽度"><svg class="icon"><use href="#i-fit"/></svg></button>
           </div>
         </footer>
       </div>
-      <div id="reader-height-grip" class="layout-grip height-grip" :hidden="expanded" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整 PDF 区域高度" aria-controls="reader-pane" title="上下拖动调整 PDF 区域高度，双击恢复"></div>
-      <dialog ref="libraryDialog" class="settings-dialog library-dialog" aria-labelledby="library-title">
-        <header class="dialog-head">
-          <h2 id="library-title">项目资料</h2>
-          <button class="tool icon-only" type="button" aria-label="关闭资料" @click="libraryDialog.close()"><svg class="icon"><use href="#i-close"/></svg></button>
-        </header>
-        <p v-if="libraryStatus" role="status">{{ libraryStatus }}</p>
-        <ul v-if="documents.length" class="library-list">
-          <li v-for="entry in documents" :key="entry.id">
-            <button type="button" class="tool" @click="openStored(entry)">{{ entry.copyName }}</button>
-          </li>
-        </ul>
-      </dialog>
-    </section>
+    </div>
+    <Teleport defer to="#reader-notes-panels">
+      <NotesPanel ref="sidebar" v-show="active" :document-name="document.name"/>
+    </Teleport>
+    <Teleport to="body">
+      <div ref="floating"><AnnotationDialog/></div>
+    </Teleport>
+  </article>
 </template>

@@ -18,8 +18,8 @@ export function libraryDocument(id) {
   return request(path(id));
 }
 
-export async function librarySource(entry) {
-  const response = await checked(await fetch(path(entry.id) + "/source"));
+export async function librarySource(entry, signal) {
+  const response = await checked(await fetch(path(entry.id) + "/source", { signal }));
   return new File([await response.blob()], entry.name, { type: "application/pdf" });
 }
 

@@ -1,14 +1,11 @@
 <script setup>
-import { onMounted, onUnmounted, reactive, ref, nextTick } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from "vue";
 import AppIcons from "./components/AppIcons.vue";
 import PdfReaderPane from "./components/PdfReaderPane.vue";
+import PdfWorkspace from "./components/PdfWorkspace.vue";
 import ChatPanel from "./components/ChatPanel.vue";
-import NotesPanel from "./components/NotesPanel.vue";
-import AnnotationDialog from "./components/AnnotationDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
-import { PdfReader } from "./pdf/reader.mjs";
-import { PdfNotes } from "./pdf/notes.mjs";
-import { librarySource } from "./pdf/library.mjs";
+import { isPdfFile } from "./pdf/reader.mjs";
 import { initializeLayout } from "./layout.mjs";
 import { useReaderChat } from "./useReaderChat.mjs";
 import { readAnswer } from "./read-answer.mjs";
@@ -20,9 +17,13 @@ const settings = ref(null);
 const translation = ref(null);
 const readerExpanded = ref(false);
 let translationRequest;
-let reader;
-let notes;
-let openRequest = 0;
+const documents = ref([]);
+const activeId = ref(null);
+const activeDocument = computed(() => documents.value.find((item) => item.id === activeId.value));
+const fileNotice = ref("");
+const panes = new Map();
+let nextDocumentId = 0;
+let selectionDocumentId;
 
 function selectView(value) {
   view.value = value;
@@ -104,96 +105,131 @@ async function translateSelection(text, retry = false) {
   }
 }
 
+function activateDocument(id) {
+  if (activeId.value === id) return;
+  panes.get(activeId.value)?.notes.deactivate();
+  void translateSelection("");
+  activeId.value = id;
+}
+
+function revealDocument(id) {
+  void nextTick(() => panes.get(id)?.reader.root.scrollIntoView({ block: "nearest", inline: "nearest" }));
+}
+
+function openDocuments(sources) {
+  const added = sources.map(({ file, entry }) => ({
+    id: ++nextDocumentId, file, entry, name: file?.name ?? entry.name,
+    pageCount: 0, annotationCount: 0, closing: false,
+  }));
+  documents.value.push(...added);
+  activateDocument(added[0].id);
+  selectView("reader");
+  revealDocument(added[0].id);
+}
+
+function openFiles(files) {
+  const accepted = files.filter(isPdfFile);
+  fileNotice.value = accepted.length === files.length ? "" : accepted.length ? "已跳过非 PDF 文件。" : "请选择 PDF 文件。";
+  if (accepted.length) openDocuments(accepted.map((file) => ({ file })));
+}
+
+function openStored(entry) {
+  fileNotice.value = "";
+  const opened = documents.value.find((item) => item.entry?.id === entry.id && !item.closing && item.pageCount);
+  if (opened) {
+    activateDocument(opened.id);
+    selectView("reader");
+    revealDocument(opened.id);
+  } else {
+    openDocuments([{ entry }]);
+  }
+}
+
+async function closeDocument(item) {
+  if (item.closing) return;
+  item.closing = true;
+  if (!(await panes.get(item.id)?.prepareClose())) {
+    item.closing = false;
+    activateDocument(item.id);
+    if (item.pageCount) panel.value = "notes";
+    return;
+  }
+  const index = documents.value.indexOf(item);
+  documents.value.splice(index, 1);
+  panes.delete(item.id);
+  if (selectionDocumentId === item.id) {
+    selectionDocumentId = undefined;
+    reset();
+  }
+  if (activeId.value === item.id) {
+    const neighbor = documents.value[index] ?? documents.value[index - 1];
+    activateDocument(neighbor?.id ?? null);
+    if (neighbor) {
+      revealDocument(neighbor.id);
+      void nextTick(() => panes.get(neighbor.id)?.reader.surface.focus({ preventScroll: true }));
+    }
+  }
+  if (!documents.value.length) {
+    selectView("reader");
+    panel.value = "chat";
+    void nextTick(() => document.getElementById("open-file")?.focus());
+  }
+}
+
+function selectDocumentRegion(item, rectangle, capture) {
+  if (selectionDocumentId !== item.id) {
+    panes.get(selectionDocumentId)?.reader.clearSelection();
+    reset();
+  }
+  selectionDocumentId = item.id;
+  selectRegion(rectangle, capture, item.name);
+}
+
 function removeSelection() {
   if (!thread.value || thread.value.history.length || busy.value) return;
-  reader.clearSelection();
+  const id = selectionDocumentId;
+  const reader = panes.get(id)?.reader;
+  reader?.clearSelection();
+  selectionDocumentId = undefined;
   reset();
   selectView("reader");
   panel.value = "chat";
-  void nextTick(() => reader.surface.focus({ preventScroll: true }));
+  activateDocument(id);
+  revealDocument(id);
+  void nextTick(() => reader?.surface.focus({ preventScroll: true }));
 }
 
 function goToSelection(page) {
+  const id = selectionDocumentId;
+  const reader = panes.get(id)?.reader;
+  if (!reader) return;
+  activateDocument(id);
   selectView("reader");
+  revealDocument(id);
   reader.setMode("browse");
   void nextTick(() => reader.goTo(page, true));
 }
 
-function openFile(file) {
-  if (file) {
-    openRequest++;
-    void reader.open(file);
-  }
+function showDocument(id) {
+  activateDocument(id);
+  selectView("reader");
+  revealDocument(id);
 }
 
-async function openStored(entry) {
-  const request = ++openRequest;
-  reader.notice("正在读取项目资料…");
-  try {
-    const file = await librarySource(entry);
-    if (request === openRequest) await reader.open(file, entry.id);
-  } catch {
-    if (request === openRequest) reader.notice("无法读取这份 PDF，请重试。", 4500);
-  }
+function startAnnotating(id) {
+  showDocument(id);
+  if (!readerExpanded.value) panel.value = "notes";
 }
 
 onMounted(() => {
   initializeLayout();
-  reader = new PdfReader({
-    onSelection: selectRegion,
-    onCancelSelection: removeSelection,
-    onTextSelection: translateSelection,
-    onAnnotation: (geometry) => notes.create(geometry),
-    startAnnotation: (tool) => notes.activate(tool),
-    stopAnnotation: () => notes.exitMode(),
-    onPage: () => notes.paintPage(),
-    beforeClose: () => notes.beforeClose(),
-    onOpen: (file, pdf, fingerprint, storedId) => {
-      reset();
-      selectView("reader");
-      panel.value = "chat";
-      notes.open(file, pdf, fingerprint, storedId);
-    },
-  });
-  notes = new PdfNotes({
-    reader,
-    startAnnotating: () => {
-      selectView("reader");
-      if (!readerExpanded.value) panel.value = "notes";
-    },
-    showReader: () => {
-      if (view.value === "reader") return;
-      selectView("reader");
-      return nextTick();
-    },
-  });
-  document.addEventListener("keydown", collapseReader);
-
-  let fileDrags = 0;
-  window.addEventListener("dragenter", (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    fileDrags++;
-    document.body.classList.add("drag-over");
-  });
-  window.addEventListener("dragover", (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-  });
-  window.addEventListener("dragleave", () => {
-    fileDrags = Math.max(0, fileDrags - 1);
-    if (!fileDrags) document.body.classList.remove("drag-over");
-  });
-  window.addEventListener("drop", (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    fileDrags = 0;
-    document.body.classList.remove("drag-over");
-    openFile(event.dataTransfer.files[0]);
-  });
+  window.addEventListener("keydown", collapseReader);
 });
-onUnmounted(() => document.removeEventListener("keydown", collapseReader));
+onUnmounted(() => {
+  window.removeEventListener("keydown", collapseReader);
+  translationRequest?.abort();
+  reset();
+});
 </script>
 
 <template>
@@ -212,29 +248,36 @@ onUnmounted(() => document.removeEventListener("keydown", collapseReader));
   <div class="mobile-tabs" aria-label="工作区视图">
     <button id="show-reader" :aria-pressed="view === 'reader'" @click="selectView('reader')"><svg class="icon"><use href="#i-file"/></svg>文档</button>
     <button id="show-chat" :aria-pressed="view === 'chat'" @click="selectView('chat')"><svg class="icon"><use href="#i-spark"/></svg>问答</button>
-    <button id="show-notes" :aria-pressed="view === 'notes'" hidden @click="selectView('notes')"><svg class="icon"><use href="#i-note"/></svg>批注</button>
+    <button id="show-notes" :aria-pressed="view === 'notes'" :hidden="!activeDocument?.pageCount" @click="selectView('notes')"><svg class="icon"><use href="#i-note"/></svg>批注</button>
   </div>
 
   <main class="workspace" :data-view="view">
-    <PdfReaderPane :translation="translation" :expanded="readerExpanded" @toggle-expanded="readerExpanded = !readerExpanded"
-      @open="openFile" @open-stored="openStored"
-      @dismiss-translation="reader.clearTextSelection()" @configure-translation="openSettings(true)"
-      @retry-translation="translateSelection(translation.source, true)"/>
+    <PdfWorkspace :empty="!documents.length" :notice="fileNotice" :expanded="readerExpanded"
+      @open="openFiles" @open-stored="openStored" @toggle-expanded="readerExpanded = !readerExpanded">
+      <PdfReaderPane v-for="item in documents" :key="item.id" :document="item" :active="item.id === activeId"
+        :translation="item.id === activeId ? translation : null" :expanded="readerExpanded"
+        @register="panes.set(item.id, $event)" @activate="activateDocument(item.id)" @close="closeDocument(item)"
+        @loaded="item.pageCount = $event" @annotation-count="item.annotationCount = $event"
+        @start-annotating="startAnnotating(item.id)" @show-reader="showDocument(item.id)"
+        @selection="(rectangle, capture) => selectDocumentRegion(item, rectangle, capture)"
+        @cancel-selection="item.id === selectionDocumentId && removeSelection()"
+        @text-selection="item.id === activeId && translateSelection($event)"
+        @configure-translation="openSettings(true)" @retry-translation="translateSelection(translation.source, true)"/>
+    </PdfWorkspace>
     <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整 PDF 和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
 
     <aside id="interaction-pane" class="chat" aria-label="阅读侧栏">
-      <div id="sidebar-switcher" class="sidebar-switcher" aria-label="阅读侧栏视图" hidden>
+      <div id="sidebar-switcher" class="sidebar-switcher" aria-label="阅读侧栏视图" :hidden="!activeDocument?.pageCount">
         <button id="sidebar-chat" class="tool mode" :aria-pressed="panel === 'chat'" @click="panel = 'chat'"><svg class="icon"><use href="#i-spark"/></svg>阅读问答</button>
-        <button id="sidebar-notes" class="tool mode" :aria-pressed="panel === 'notes'" @click="panel = 'notes'"><svg class="icon"><use href="#i-note"/></svg>批注<span id="annotation-count" class="annotation-count" hidden></span></button>
+        <button id="sidebar-notes" class="tool mode" :aria-pressed="panel === 'notes'" @click="panel = 'notes'"><svg class="icon"><use href="#i-note"/></svg>批注<span v-if="activeDocument?.annotationCount" class="annotation-count">{{ activeDocument.annotationCount }}</span></button>
       </div>
-      <ChatPanel ref="chat" v-show="panel === 'chat'" v-model="question" :visible="panel === 'chat'"
+      <ChatPanel ref="chat" v-show="panel === 'chat' || !activeDocument?.pageCount" v-model="question" :visible="panel === 'chat' || !activeDocument?.pageCount"
         :thread="thread" :busy="busy" :messages="messages" :error="error" :status="status"
         @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection"/>
-      <NotesPanel v-show="panel === 'notes'"/>
+      <div id="reader-notes-panels" v-show="panel === 'notes' && activeDocument?.pageCount" class="reader-notes-panels"></div>
       <div id="interaction-height-grip" class="layout-grip height-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整互动栏高度" aria-controls="interaction-pane" title="上下拖动调整互动栏高度，双击恢复"></div>
     </aside>
   </main>
 
-  <AnnotationDialog/>
   <SettingsDialog ref="settings" :server-key="serverKey" @save="applySettings"/>
 </template>

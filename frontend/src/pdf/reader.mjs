@@ -2,56 +2,62 @@ import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
 
 const pdfAssets = "/vendor/pdfjs/";
 GlobalWorkerOptions.workerSrc = pdfAssets + "pdf.worker.min.mjs";
-const $ = (id) => document.getElementById(id);
 const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
 const minZoom = .05;
 const maxZoom = 4;
 const zoomLevels = [minZoom, .1, .15, .25, .4, .55, .7, .85, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, maxZoom];
 
+export function isPdfFile(file) {
+  return /\.pdf$/i.test(file.name) || file.type === "application/pdf";
+}
+
 export class PdfReader {
-  constructor({ onSelection, onCancelSelection, onOpen, beforeClose, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection }) {
+  constructor({ root, isActive, onSelection, onCancelSelection, onOpen, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection }) {
+    this.root = root;
+    this.isActive = isActive;
+    this.element = (part) => root.querySelector(`[data-part="${part}"]`);
+    this.events = new AbortController();
     this.onSelection = onSelection;
     this.onCancelSelection = onCancelSelection;
     this.onOpen = onOpen;
-    this.beforeClose = beforeClose;
     this.onAnnotation = onAnnotation;
     this.startAnnotation = startAnnotation;
     this.stopAnnotation = stopAnnotation;
     this.onPage = onPage;
     this.onTextSelection = onTextSelection;
-    this.surface = $("reader-surface");
-    this.frame = $("page-frame");
-    this.resizeHandle = $("page-resize");
-    this.canvas = $("page-canvas");
-    this.layer = $("selection-layer");
-    this.textLayer = $("pdf-text-layer");
-    this.box = $("selection-box");
+    this.surface = this.element("reader-surface");
+    this.frame = this.element("page-frame");
+    this.resizeHandle = this.element("page-resize");
+    this.canvas = this.element("page-canvas");
+    this.layer = this.element("selection-layer");
+    this.textLayer = this.element("pdf-text-layer");
+    this.box = this.element("selection-box");
     this.pageNumber = 1;
     this.mode = "browse";
     this.renderSequence = 0;
     this.openSequence = 0;
     this.bindControls();
 
-    const resize = new ResizeObserver(() => {
+    this.resizeObserver = new ResizeObserver(() => {
       const width = this.surface.clientWidth;
       if (width > 0 && width !== this.lastWidth) {
         this.lastWidth = width;
         if (this.pdf && !this.zoom && !this.pageResize) void this.render();
       }
     });
-    resize.observe(this.surface);
+    this.resizeObserver.observe(this.surface);
   }
 
   bindControls() {
-    $("prev-page").addEventListener("click", () => void this.goTo(this.pageNumber - 1));
-    $("next-page").addEventListener("click", () => void this.goTo(this.pageNumber + 1));
-    $("page-form").addEventListener("submit", (event) => {
+    this.element("prev-page").addEventListener("click", () => void this.goTo(this.pageNumber - 1));
+    this.element("next-page").addEventListener("click", () => void this.goTo(this.pageNumber + 1));
+    this.element("page-form").addEventListener("submit", (event) => {
       event.preventDefault();
-      void this.goTo(Number($("page-number").value));
+      void this.goTo(Number(this.element("page-number").value));
     });
-    $("zoom-out").addEventListener("click", () => this.setZoom(-1));
-    $("zoom-in").addEventListener("click", () => this.setZoom(1));
-    $("zoom-fit").addEventListener("click", () => this.fitWidth());
+    this.element("zoom-out").addEventListener("click", () => this.setZoom(-1));
+    this.element("zoom-in").addEventListener("click", () => this.setZoom(1));
+    this.element("zoom-fit").addEventListener("click", () => this.fitWidth());
     this.bindPageResize();
 
     this.layer.addEventListener("pointerdown", (event) => this.startDrag(event));
@@ -79,22 +85,25 @@ export class PdfReader {
         if (this.drag?.id === event.pointerId) this.cancelDrag();
       });
     }
+    const { signal } = this.events;
     document.addEventListener("keydown", (event) => {
       if (event.key === "Control") this.controlHeld = true;
-      this.handleKey(event);
-    });
+      if (this.isActive()) this.handleKey(event);
+    }, { signal });
     document.addEventListener("keyup", (event) => {
       if (event.key === "Control") this.controlHeld = event.ctrlKey;
-    });
-    window.addEventListener("blur", () => { this.controlHeld = false; });
-    document.addEventListener("selectionchange", () => this.queueTranslation());
+    }, { signal });
+    window.addEventListener("blur", () => { this.controlHeld = false; }, { signal });
+    document.addEventListener("selectionchange", () => {
+      if (this.isActive()) this.queueTranslation();
+    }, { signal });
     const finishTextSelection = (event) => {
       if (this.textPointer !== event.pointerId) return;
       this.textPointer = undefined;
       this.queueTranslation();
     };
-    document.addEventListener("pointerup", finishTextSelection);
-    document.addEventListener("pointercancel", finishTextSelection);
+    document.addEventListener("pointerup", finishTextSelection, { signal });
+    document.addEventListener("pointercancel", finishTextSelection, { signal });
   }
 
   handleKey(event) {
@@ -121,7 +130,7 @@ export class PdfReader {
     const tool = event.code === "KeyM" || key === "m" ? "highlight"
       : event.code === "KeyN" || key === "n" ? "text" : null;
     const toolShortcut = event.ctrlKey
-      ? !editing || target.id === "inline-text-editor" || target.id === "annotation-color"
+      ? !editing || target === this.element("inline-text-editor") || target === this.element("annotation-color")
       : !editing && !navigator.platform.startsWith("Mac");
     if (tool && toolShortcut && !event.metaKey && !event.altKey && !event.shiftKey) {
       event.preventDefault();
@@ -138,7 +147,7 @@ export class PdfReader {
   }
 
   notice(message, duration = 0) {
-    const element = $("reader-notice");
+    const element = this.element("reader-notice");
     clearTimeout(this.noticeTimer);
     element.textContent = message;
     element.hidden = !message;
@@ -146,10 +155,6 @@ export class PdfReader {
   }
 
   async open(file, storedId) {
-    if (!file || !(/\.pdf$/i.test(file.name) || file.type === "application/pdf")) {
-      this.notice("请选择 PDF 文件。", 4500);
-      return;
-    }
     const sequence = ++this.openSequence;
     if (this.pendingTask) void this.pendingTask.destroy().catch(() => {});
     this.notice("正在打开 PDF…");
@@ -186,7 +191,7 @@ export class PdfReader {
         pdf = await task.promise;
       } catch (error) {
         if (cancelled) {
-          if (sequence === this.openSequence) this.notice("已取消打开 PDF。", 3000);
+          if (sequence === this.openSequence) this.notice("已取消打开 PDF。");
           return;
         }
         throw error;
@@ -194,36 +199,37 @@ export class PdfReader {
       if (sequence !== this.openSequence) return;
       this.pendingTask = undefined;
 
-      const previous = this.pdf;
-      const pendingNotes = previous && this.beforeClose();
-      this.cancelPageResize();
-      this.renderSequence++;
-      this.renderTask?.cancel();
-      this.cancelDrag();
       this.pdf = pdf;
-      this.page = undefined;
-      this.pageNumber = 1;
-      this.zoom = undefined;
-      this.selection = undefined;
-      this.setMode("browse");
-      $("file-name").textContent = file.name;
-      $("file-name").title = file.name;
-      $("file-detail").textContent = `共 ${pdf.numPages} 页`;
-      $("empty-reader").hidden = true;
-      $("reader-tools").hidden = false;
-      $("page-stage").hidden = false;
-      this.frame.hidden = true;
-      this.surface.scrollTo(0, 0);
-      if (previous) void Promise.resolve(pendingNotes).finally(() => previous.destroy()).catch(() => {});
+      this.element("reader-tools").hidden = false;
+      this.element("page-stage").hidden = false;
       this.onOpen(file, pdf, fingerprint, storedId);
       this.notice("");
       await this.render();
     } catch {
       if (task && task !== this.pdf?.loadingTask) void task.destroy().catch(() => {});
-      if (sequence === this.openSequence) this.notice("无法打开这份 PDF。请检查文件是否完好。", 5500);
+      if (sequence === this.openSequence) this.notice("无法打开这份 PDF。请检查文件是否完好。");
     } finally {
       if (this.pendingTask === task) this.pendingTask = undefined;
     }
+  }
+
+  destroy(pendingNotes) {
+    this.openSequence++;
+    this.renderSequence++;
+    this.events.abort();
+    this.resizeObserver.disconnect();
+    this.cancelPageResize();
+    this.cancelDrag();
+    this.renderTask?.cancel();
+    this.textTask?.cancel();
+    this.canvas.width = this.canvas.height = 1;
+    clearTimeout(this.noticeTimer);
+    clearTimeout(this.translationTimer);
+
+    if (this.pendingTask) void this.pendingTask.destroy().catch(() => {});
+    const pdf = this.pdf;
+    this.pdf = this.page = undefined;
+    if (pdf) void Promise.resolve(pendingNotes).finally(() => pdf.destroy()).catch(() => {});
   }
 
   async goTo(requested, revealSelection = false) {
@@ -233,7 +239,7 @@ export class PdfReader {
       : this.pageNumber;
     const pageChanged = number !== this.pageNumber;
     this.pageNumber = number;
-    $("page-number").value = number;
+    this.element("page-number").value = number;
     if (pageChanged || !this.page) {
       this.page = undefined;
       this.surface.scrollTo(0, 0);
@@ -249,15 +255,15 @@ export class PdfReader {
     if (mode !== this.mode) this.clearTextSelection();
     this.mode = mode;
     this.layer.dataset.mode = mode;
-    $("annotation-layer").dataset.mode = mode;
-    const indicator = $("reader-mode");
+    this.element("annotation-layer").dataset.mode = mode;
+    const indicator = this.element("reader-mode");
     indicator.dataset.mode = this.annotating ? "annotation" : mode;
     const modeLabels = { browse: "浏览", select: "框选提问", highlight: "高亮", text: "文字批注" };
     indicator.textContent = modeLabels[mode];
-    $("annotation-tools").hidden = !this.annotating;
-    $("annotation-size").hidden = mode !== "text";
+    this.element("annotation-tools").hidden = !this.annotating;
+    this.element("annotation-size").hidden = mode !== "text";
     const instructions = { highlight: "拖动框出要高亮的区域", text: "点击或拖出文本框，点空白处保存" };
-    $("annotation-hint").textContent = instructions[mode] || "";
+    this.element("annotation-hint").textContent = instructions[mode] || "";
     this.restoreSelection();
     if (mode === "browse") this.renderTextLayer();
   }
@@ -320,7 +326,7 @@ export class PdfReader {
         if (this.pageResize?.id === event.pointerId) this.cancelPageResize();
       });
     }
-    window.addEventListener("blur", () => this.cancelPageResize());
+    window.addEventListener("blur", () => this.cancelPageResize(), { signal: this.events.signal });
     grip.addEventListener("dblclick", () => this.fitWidth());
     grip.addEventListener("keydown", (event) => {
       const step = event.shiftKey ? .2 : .05;
@@ -355,9 +361,9 @@ export class PdfReader {
     const percent = Math.round(scale * 100);
     this.resizeHandle.setAttribute("aria-valuenow", percent);
     this.resizeHandle.setAttribute("aria-valuetext", `${percent}%`);
-    $("zoom-level").textContent = `${percent}%`;
-    $("zoom-out").disabled = scale <= minZoom;
-    $("zoom-in").disabled = scale >= maxZoom;
+    this.element("zoom-level").textContent = `${percent}%`;
+    this.element("zoom-out").disabled = scale <= minZoom;
+    this.element("zoom-in").disabled = scale >= maxZoom;
   }
 
   async render() {
@@ -375,17 +381,17 @@ export class PdfReader {
     this.textLayer.replaceChildren();
     this.textViewport = undefined;
     this.layer.style.pointerEvents = "none";
-    $("page-number").value = number;
-    $("page-number").max = pdf.numPages;
-    $("page-total").textContent = pdf.numPages;
-    $("prev-page").disabled = number === 1;
-    $("next-page").disabled = number === pdf.numPages;
+    this.element("page-number").value = number;
+    this.element("page-number").max = pdf.numPages;
+    this.element("page-total").textContent = pdf.numPages;
+    this.element("prev-page").disabled = number === 1;
+    this.element("next-page").disabled = number === pdf.numPages;
     let task;
     try {
       const page = await pdf.getPage(number);
       if (sequence !== this.renderSequence) return;
       const base = page.getViewport({ scale: 1 });
-      const stage = getComputedStyle($("page-stage"));
+      const stage = getComputedStyle(this.element("page-stage"));
       const padding = parseFloat(stage.paddingLeft) + parseFloat(stage.paddingRight);
       const scale = this.zoom ?? clamp((surfaceWidth - padding - 1) / base.width, minZoom, maxZoom);
       const viewport = page.getViewport({ scale });
@@ -443,7 +449,7 @@ export class PdfReader {
     if (this.mode !== "browse" || this.textPointer !== undefined) return;
     this.translationTimer = setTimeout(() => {
       const selection = window.getSelection();
-      if (!selection || selection.isCollapsed || !this.textLayer.contains(selection.anchorNode)
+      if (!this.isActive() || !selection || selection.isCollapsed || !this.textLayer.contains(selection.anchorNode)
           || !this.textLayer.contains(selection.focusNode)) return;
       const text = selection.toString().trim();
       this.onTextSelection(/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, "")) ? text : "");

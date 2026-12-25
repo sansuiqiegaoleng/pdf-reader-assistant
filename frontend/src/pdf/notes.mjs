@@ -1,7 +1,6 @@
 import { annotationColors, annotationFont, annotationTextLayout, defaultAnnotationFontSize } from "./annotation-text.mjs";
 import { libraryDocument, saveLibraryDocument, saveLibraryAnnotation, saveLibraryCopy } from "./library.mjs";
 
-const $ = (id) => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
 const labels = { highlight: "高亮", note: "便签", text: "文字" };
 const icons = { highlight: "marker", note: "note", text: "text" };
@@ -53,7 +52,13 @@ function positionText(element, layout, viewport, scale) {
 }
 
 export class PdfNotes {
-  constructor({ reader, startAnnotating, showReader }) {
+  constructor({ reader, sidebar, floating, startAnnotating, showReader, onCount }) {
+    const $ = this.element = (part) => reader.element(part)
+      ?? sidebar.querySelector(`[data-part="${part}"]`)
+      ?? floating.querySelector(`[data-part="${part}"]`);
+    this.events = new AbortController();
+    const { signal } = this.events;
+    this.onCount = onCount;
     this.reader = reader;
     this.startAnnotating = startAnnotating;
     this.showReader = showReader;
@@ -76,7 +81,7 @@ export class PdfNotes {
         event.preventDefault();
         event.returnValue = true;
       }
-    });
+    }, { signal });
     this.inline.addEventListener("input", () => this.updateInline());
     this.inline.addEventListener("blur", (event) => {
       if (event.relatedTarget !== this.fontSizeInput) this.finishInline(true);
@@ -95,12 +100,13 @@ export class PdfNotes {
     });
     document.addEventListener("pointerdown", (event) => {
       if (!this.inlineSession || event.target === this.inline || event.button !== 0) return;
-      if (event.target.closest("#annotation-size")) {
+      if ($("annotation-size").contains(event.target)) {
         if (event.target !== this.fontSizeInput) event.preventDefault();
         this.fontSizeInput.focus({ preventScroll: true });
         return;
       }
-      if (event.target.closest(".annotation-marker, .notes-list button")) {
+      const otherAnnotation = event.target.closest(".annotation-marker, .notes-list button");
+      if (otherAnnotation && (this.layer.contains(otherAnnotation) || sidebar.contains(otherAnnotation))) {
         // Keep the active box open until the other annotation is clicked or moved.
         event.preventDefault();
         return;
@@ -111,7 +117,7 @@ export class PdfNotes {
         event.stopPropagation();
       }
       this.finishInline(true);
-    }, true);
+    }, { capture: true, signal });
     this.layer.addEventListener("pointerdown", (event) => this.startMove(event));
     this.layer.addEventListener("pointermove", (event) => this.moveMarker(event));
     this.layer.addEventListener("pointerup", (event) => this.finishMove(event));
@@ -125,8 +131,8 @@ export class PdfNotes {
         event.preventDefault();
         this.cancelMove();
       }
-    }, true);
-    window.addEventListener("blur", () => this.cancelMove());
+    }, { capture: true, signal });
+    window.addEventListener("blur", () => this.cancelMove(), { signal });
     this.menu = $("annotation-menu");
     this.reader.frame.addEventListener("contextmenu", (event) => this.openMenu(event));
     $("notes-list").addEventListener("contextmenu", (event) => this.openMenu(event));
@@ -142,9 +148,9 @@ export class PdfNotes {
     });
     document.addEventListener("pointerdown", (event) => {
       if (!this.menu.contains(event.target)) this.closeMenu();
-    });
-    document.addEventListener("scroll", () => this.closeMenu(), { capture: true, passive: true });
-    window.addEventListener("resize", () => this.closeMenu());
+    }, { signal });
+    document.addEventListener("scroll", () => this.closeMenu(), { capture: true, passive: true, signal });
+    window.addEventListener("resize", () => this.closeMenu(), { signal });
     this.menu.addEventListener("keydown", (event) => {
       if (event.key === "Escape" || event.key === "Tab") {
         this.closeMenu();
@@ -175,7 +181,7 @@ export class PdfNotes {
             this.applyDocument(current, await libraryDocument(data));
           }).catch(() => {});
         }
-      });
+      }, { signal });
     } catch {
       // Local persistence also works without cross-tab notifications.
     }
@@ -216,10 +222,24 @@ export class PdfNotes {
     void this.queueChange(current, () => this.load(current));
   }
 
-  beforeClose() {
+  deactivate() {
+    this.inlineRequest++;
     this.cancelMove();
     this.finishInline(true);
-    return this.current?.operations;
+    this.closeMenu();
+    this.reader.setMode("browse");
+  }
+
+  destroy() {
+    this.deactivate();
+    this.events.abort();
+    this.dialog.close();
+    const channel = this.channel;
+    this.channel = undefined;
+    channel?.close();
+    const operations = this.current?.operations;
+    this.current = undefined;
+    return operations;
   }
 
   async load(current) {
@@ -294,7 +314,7 @@ export class PdfNotes {
     const defaultColor = annotationColors[mode];
     this.colors[mode] = color;
     this.colorInput.value = color;
-    $("default-annotation-color").style.setProperty("--swatch-color", defaultColor);
+    this.element("default-annotation-color").style.setProperty("--swatch-color", defaultColor);
     for (const swatch of this.colorSwatches) {
       swatch.setAttribute("aria-pressed", (swatch.dataset.color || defaultColor) === color);
     }
@@ -479,7 +499,7 @@ export class PdfNotes {
     const menuY = event.clientY || rect.bottom;
     this.menu.style.left = Math.max(4, Math.min(menuX, innerWidth - this.menu.offsetWidth - 4)) + "px";
     this.menu.style.top = Math.max(4, Math.min(menuY, innerHeight - this.menu.offsetHeight - 4)) + "px";
-    $("context-edit").focus({ preventScroll: true });
+    this.element("context-edit").focus({ preventScroll: true });
   }
 
   closeMenu() {
@@ -634,11 +654,11 @@ export class PdfNotes {
     this.finishInline(true);
     this.editing = annotation;
     const existing = this.current.items.has(annotation.id);
-    $("note-heading").textContent = (existing ? "编辑" : "添加") + annotationLabel(annotation.kind);
-    $("note-location").textContent = `第 ${annotation.page} 页`;
+    this.element("note-heading").textContent = (existing ? "编辑" : "添加") + annotationLabel(annotation.kind);
+    this.element("note-location").textContent = `第 ${annotation.page} 页`;
     this.text.value = annotation.content;
     this.text.placeholder = annotation.kind === "note" ? "写下你的备注…" : "可为这块高亮添加备注…";
-    $("delete-note").hidden = !existing;
+    this.element("delete-note").hidden = !existing;
     this.updateEditor();
     this.dialog.showModal();
     this.paintPage();
@@ -646,9 +666,9 @@ export class PdfNotes {
   }
 
   updateEditor() {
-    $("save-note").disabled = this.saving || (this.editing && this.editing.kind !== "highlight" && !this.text.value.trim());
-    $("close-note").disabled = Boolean(this.saving);
-    $("delete-note").disabled = Boolean(this.saving);
+    this.element("save-note").disabled = this.saving || (this.editing && this.editing.kind !== "highlight" && !this.text.value.trim());
+    this.element("close-note").disabled = Boolean(this.saving);
+    this.element("delete-note").disabled = Boolean(this.saving);
     this.text.readOnly = Boolean(this.saving);
   }
 
@@ -747,20 +767,17 @@ export class PdfNotes {
     const items = Array.from(current.items.values())
       .sort((first, second) => first.page - second.page || first.y - second.y || first.x - second.x);
 
-    $("show-notes").hidden = false;
-    $("sidebar-switcher").hidden = false;
-    $("undo-note").disabled = !current.undo.length || Boolean(current.pending.length);
-    $("export-notes").disabled = !items.length || Boolean(current.exporting);
-    $("notes-empty").hidden = Boolean(items.length);
-    $("annotation-count").hidden = !items.length;
-    $("annotation-count").textContent = items.length;
+    this.element("undo-note").disabled = !current.undo.length || Boolean(current.pending.length);
+    this.element("export-notes").disabled = !items.length || Boolean(current.exporting);
+    this.element("notes-empty").hidden = Boolean(items.length);
+    this.onCount(items.length);
     const status = current.ready
       ? "已保存到资料/" + current.document.copyName : "正在保存 PDF 到项目资料…";
-    $("notes-status").textContent = current.storageError || current.copyError || (current.copying || current.pending.length
+    this.element("notes-status").textContent = current.storageError || current.copyError || (current.copying || current.pending.length
       ? "正在保存批注并更新 PDF…" : current.exportStatus || status);
-    $("retry-notes-save").hidden = !current.storageError && !(current.copyError && current.retryCopy);
+    this.element("retry-notes-save").hidden = !current.storageError && !(current.copyError && current.retryCopy);
 
-    $("notes-list").replaceChildren(...items.map((item) => {
+    this.element("notes-list").replaceChildren(...items.map((item) => {
       const entry = document.createElement("li");
       entry.dataset.annotationId = item.id;
       const jump = document.createElement("button");

@@ -93,11 +93,11 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
     }
   }
 
-  function selectRegion(rectangle, capture) {
+  function selectRegion(rectangle, capture, documentName) {
     const unsent = thread.value && !thread.value.history.length && !busy.value ? question.value : "";
     reset();
     const current = reactive({
-      page: rectangle.page, capture, captureFailed: false, image: "",
+      page: rectangle.page, documentName, capture, captureFailed: false, image: "",
       history: [], firstPrompt: "", waitingForKey: false,
     });
     thread.value = current;

@@ -75,7 +75,7 @@ defineExpose({ focus, scrollDown });
       <div id="conversation" v-else class="conversation">
         <div v-if="thread.history.length || busy" id="selection-reference" class="reference">
           <div class="reference-header">
-            <svg class="icon"><use href="#i-select"/></svg><strong>当前框选</strong>
+            <svg class="icon"><use href="#i-select"/></svg><strong class="selection-document" :title="thread.documentName">{{ thread.documentName }}</strong>
             <button id="selection-page" class="selection-page" title="返回框选所在页" @click="emit('jump', thread.page)">第 {{ thread.page }} 页</button>
           </div>
           <img v-if="thread.image" id="selection-image" :src="thread.image" alt="当前框选区域截图">
@@ -101,8 +101,8 @@ defineExpose({ focus, scrollDown });
       <form id="chat-form" class="composer" @submit.prevent="emit('submit')">
         <div v-if="thread && !thread.history.length && !busy" id="draft-selection" class="draft-selection">
           <img v-if="thread.image" id="draft-image" :src="thread.image" alt="">
-          <span id="draft-label">
-            {{ thread.captureFailed ? "选区截图失败" : "第 " + thread.page + " 页选区" + (thread.image ? "" : " · 截取中") }}
+          <span id="draft-label" class="selection-document" :title="thread.documentName">
+            {{ thread.captureFailed ? "选区截图失败" : thread.documentName + " · 第 " + thread.page + " 页选区" + (thread.image ? "" : " · 截取中") }}
           </span>
           <button id="remove-draft" type="button" class="tool icon-only" aria-label="移除选区" title="移除选区" @click="emit('remove')">
             <svg class="icon"><use href="#i-close"/></svg>
