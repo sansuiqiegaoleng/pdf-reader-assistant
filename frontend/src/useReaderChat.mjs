@@ -84,7 +84,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
       const image = await current.capture();
       if (thread.value !== current) return;
       current.image = image;
-      status.value = "选区已放入输入框。可以补充提示词并按回车发送。";
+      status.value = "选区已放入输入框。可以补充提示词后发送。";
       if (matchMedia("(min-width: 741px)").matches) focus();
     } catch {
       if (thread.value !== current) return;

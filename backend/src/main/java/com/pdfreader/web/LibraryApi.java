@@ -52,7 +52,6 @@ class LibraryApi {
     ResponseEntity<FileSystemResource> source(@PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header("Content-Disposition", "attachment")
                 .body(new FileSystemResource(library.source(id)));
     }
 

@@ -1,5 +1,43 @@
 <script setup>
 import { nextTick, ref } from "vue";
+import { actions, keyCombo, label, modifiers, resetShortcuts, saveShortcuts, shortcutDraft } from "../shortcuts.mjs";
+
+const draft = ref(shortcutDraft());
+const recording = ref("");
+const error = ref("");
+
+function record(event, action, index) {
+  if (recording.value !== action + index || event.key === "Tab") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat || event.isComposing) return;
+  error.value = "";
+  const combo = keyCombo(event);
+  if (!combo) return;
+  if (["saveText", "send", "newline", "cancel"].includes(action) &&
+      !event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || combo === "Space")) {
+    error.value = "输入框内的字符请搭配 Ctrl、Alt 或 Meta 使用。";
+    return;
+  }
+  if (combo === "Backspace" || combo === "Delete") {
+    draft.value[action][index] = "";
+  } else {
+    const conflict = Object.keys(actions).find(other =>
+      draft.value[other].some((key, slot) => key === combo && (other !== action || slot !== index)));
+    if (conflict) {
+      error.value = label(combo) + " 已用于「" + actions[conflict] + "」，请先清除原绑定。";
+      return;
+    }
+    draft.value[action][index] = combo;
+  }
+  recording.value = "";
+}
+
+function restore() {
+  draft.value = resetShortcuts();
+  error.value = "";
+  recording.value = "";
+}
 
 defineProps({ serverKey: Boolean });
 const emit = defineEmits(["save"]);
@@ -11,6 +49,9 @@ const prompt = ref("");
 
 function open(savedKey, savedPrompt, focusKey = false) {
   if (!dialog.value.open) {
+    draft.value = shortcutDraft();
+    recording.value = "";
+    error.value = "";
     key.value = savedKey;
     prompt.value = savedPrompt;
     dialog.value.showModal();
@@ -24,6 +65,10 @@ function save() {
     apiInput.value.setCustomValidity("请检查密钥中的空格或无效字符。");
     apiInput.value.reportValidity();
     apiInput.value.setCustomValidity("");
+    return;
+  }
+  if (!saveShortcuts(draft.value)) {
+    error.value = "浏览器无法保存快捷键，请检查本地存储权限。";
     return;
   }
   emit("save", { key: value, prompt: prompt.value.trim() });
@@ -58,6 +103,27 @@ defineExpose({ open });
       <p id="key-description" class="setting-note">密钥保留到当前标签页关闭。可在
         <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">DeepSeek 开放平台</a>创建。
       </p>
+      <details class="shortcut-settings">
+        <summary>快捷键</summary>
+        <p>点击按键后按下新组合，按 Delete 清除。部分组合会被浏览器占用，可使用备用键。</p>
+        <div class="binding-row">
+          <label for="region-modifier">拖框提问</label>
+          <select id="region-modifier" v-model="draft.region">
+            <option v-for="(name, key) in modifiers" :key="key" :value="key">{{ name }}</option>
+          </select>
+        </div>
+        <div v-for="(name, action) in actions" :key="action" class="binding-row">
+          <span>{{ name }}</span>
+          <button v-for="(key, index) in draft[action]" :key="index" type="button"
+            :aria-label="name + (index ? '备用键' : '快捷键')" :aria-pressed="recording === action + index"
+            @click="recording = action + index; error = ''" @blur="recording = ''"
+            @keydown="record($event, action, index)">
+            {{ recording === action + index ? '请按键…' : label(key) || '未设置' }}
+          </button>
+        </div>
+        <button type="button" class="button text-button" @click="restore">恢复默认快捷键</button>
+      </details>
+      <p v-if="error" class="shortcut-error" role="alert">{{ error }}</p>
       <div class="dialog-actions">
         <button id="clear-key" type="button" class="button text-button" :disabled="!key.trim()" @click="key = ''; apiInput.focus()">清除密钥</button>
         <button id="save-key" type="submit" class="button primary">保存设置</button>

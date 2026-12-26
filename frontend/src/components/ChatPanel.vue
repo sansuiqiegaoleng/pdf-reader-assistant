@@ -1,5 +1,6 @@
 <script setup>
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { matches, shortcutLabel } from "../shortcuts.mjs";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import AnswerBody from "./AnswerBody.vue";
 
 const props = defineProps({
@@ -37,10 +38,25 @@ onMounted(() => {
 });
 onUnmounted(() => resizeObserver?.disconnect());
 
-function handleEnter(event) {
-  if (event.shiftKey || event.isComposing || event.keyCode === 229) return;
-  event.preventDefault();
-  emit("submit");
+const composerHint = computed(() => {
+  const send = shortcutLabel("send");
+  const newline = shortcutLabel("newline");
+  return [send && send + " 发送", newline && newline + " 换行"].filter(Boolean).join(" · ");
+});
+
+function handleQuestionKey(event) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (matches("send", event)) {
+    event.preventDefault();
+    emit("submit");
+  } else if (matches("newline", event) && event.key !== "Enter") {
+    event.preventDefault();
+    const field = event.target;
+    if (field.value.length - (field.selectionEnd - field.selectionStart) < field.maxLength) {
+      field.setRangeText("\n", field.selectionStart, field.selectionEnd, "end");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
 }
 
 function focus() {
@@ -70,7 +86,7 @@ defineExpose({ focus, scrollDown });
       <div id="empty-chat" v-if="!thread" class="empty-chat">
         <span class="empty-chat-icon"><svg class="icon"><use href="#i-select"/></svg></span>
         <h3>框选一处，开始解读</h3>
-        <p>在 PDF 页面上拖出一个矩形，把选区放进输入框。可以补充提示词，再按回车发送。</p>
+        <p>在 PDF 页面上拖出一个矩形，把选区放进输入框。可以补充提示词，再点击发送。</p>
       </div>
       <div id="conversation" v-else class="conversation">
         <div v-if="thread.history.length || busy" id="selection-reference" class="reference">
@@ -112,8 +128,8 @@ defineExpose({ focus, scrollDown });
           <label class="sr-only" for="question">输入提示词或追问</label>
           <textarea id="question" ref="textarea" v-model="question" rows="1" maxlength="6000"
             :disabled="busy || !thread?.image"
-            :placeholder="busy ? '正在生成回答…' : !thread?.image ? '框选 PDF 内容后即可输入…' : thread.history.length ? '继续询问这段内容…' : '可补充提示词，回车发送选区…'"
-            @keydown.enter="handleEnter"></textarea>
+            :placeholder="busy ? '正在生成回答…' : !thread?.image ? '框选 PDF 内容后即可输入…' : thread.history.length ? '继续询问这段内容…' : '可补充提示词…'"
+            @keydown="handleQuestionKey"></textarea>
           <button v-if="!busy" id="send-button" type="submit" class="send" aria-label="发送到 DeepSeek" title="发送到 DeepSeek"
             :disabled="!thread?.image || (thread.history.length > 0 && !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>
           <button v-else id="stop-button" type="button" class="send" aria-label="停止回答" title="停止回答" @click="emit('stop')">
@@ -121,7 +137,7 @@ defineExpose({ focus, scrollDown });
           </button>
         </div>
       </form>
-      <p class="composer-note">回车发送 · Shift + Enter 换行</p>
+      <p class="composer-note">{{ composerHint }}</p>
       <span id="chat-status" class="sr-only" role="status" aria-live="polite">{{ status }}</span>
     </div>
   </section>

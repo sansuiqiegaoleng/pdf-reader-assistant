@@ -1,4 +1,5 @@
 <script setup>
+import { matches } from "../shortcuts.mjs";
 import { computed, onMounted, onUnmounted, onUpdated, ref, shallowRef, watch } from "vue";
 
 const props = defineProps({ documents: { type: Array, required: true } });
@@ -86,7 +87,7 @@ function resetPair(event, index) {
 }
 
 function resizeWithKeyboard(event, index) {
-  if (event.key === "Escape" && drag.value) {
+  if (drag.value && matches("cancel", event)) {
     event.preventDefault();
     weights.value = drag.value.initialWeights;
     stopResize();

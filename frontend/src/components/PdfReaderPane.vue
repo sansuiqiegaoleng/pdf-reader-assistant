@@ -1,4 +1,5 @@
 <script setup>
+import { shortcutLabel, shortcuts } from "../shortcuts.mjs";
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import AnnotationDialog from "./AnnotationDialog.vue";
 import AnswerBody from "./AnswerBody.vue";
@@ -69,6 +70,7 @@ onMounted(() => {
     onCancelSelection: () => emit("cancel-selection"),
     onTextSelection: (text) => emit("text-selection", text),
     onAnnotation: (geometry) => notes.create(geometry),
+    eraseInk: (from, to) => notes.eraseInk(from, to),
     inkStyle: () => ({ color: notes.colors.ink, width: notes.inkWidth }),
     startAnnotation: (tool) => notes.activate(tool),
     stopAnnotation: () => notes.exitMode(),
@@ -109,7 +111,7 @@ onBeforeUnmount(() => {
       <small v-if="document.pageCount" class="document-detail">共 {{ document.pageCount }} 页</small>
       <output :hidden="!document.pageCount" data-part="reader-mode" class="reader-mode" aria-label="当前模式" data-mode="browse">浏览</output>
       <button v-show="document.pageCount" data-part="ink-mode" type="button" class="tool document-ink-mode"
-        aria-pressed="false" title="手写批注，按 Esc 退出" disabled @click="reader.mode === 'ink' ? notes.exitMode() : notes.activate('ink')">
+        aria-pressed="false" :aria-keyshortcuts="shortcuts.ink.join(' ')" :title="['手写批注', shortcutLabel('ink')].join(' ')" disabled @click="reader.mode === 'ink' ? notes.exitMode() : notes.activate('ink')">
         <svg class="icon"><use href="#i-pen"/></svg>手写
       </button>
       <button type="button" class="tool icon-only document-close" :aria-label="'关闭 ' + document.name" title="关闭文档"
@@ -132,6 +134,8 @@ onBeforeUnmount(() => {
             <option v-for="size in annotationFontSizes" :key="size" :value="size">{{ size }} 磅</option>
           </select>
         </label>
+        <button data-part="eraser" type="button" class="tool" hidden aria-pressed="false"
+          :aria-keyshortcuts="shortcuts.eraser.join(' ')" :title="['切换画笔和橡皮擦，擦除整笔', shortcutLabel('eraser')].join(' ')">橡皮擦</button>
         <label data-part="ink-size" class="annotation-size" hidden>
           笔宽
           <select data-part="ink-width" aria-label="手写笔宽">
@@ -183,20 +187,18 @@ onBeforeUnmount(() => {
       <div data-part="reader-toolbar" class="reader-toolbar">
         <footer data-part="reader-tools" class="reader-tools" v-show="!expanded" hidden>
           <div class="reader-tools-start">
-            <span class="reader-shortcuts"><kbd>Ctrl</kbd> 拖框提问 <span aria-hidden="true">·</span> <kbd>Ctrl+M</kbd> 高亮 <span aria-hidden="true">·</span> <kbd>Ctrl+N</kbd> 文字</span>
             <details class="reader-help">
-              <summary class="tool icon-only" title="快捷键与隐私说明" aria-label="快捷键与隐私说明"><svg class="icon"><use href="#i-lock"/></svg></summary>
+              <summary class="tool icon-only" title="隐私说明" aria-label="隐私说明"><svg class="icon"><use href="#i-lock"/></svg></summary>
               <div class="reader-help-panel">
-                <p class="reader-help-shortcuts">Ctrl 拖框提问 · Ctrl+M 高亮 · Ctrl+N 文字</p>
                 <p>PDF 保留在本机，提交的框选问答和选中的外文会发送至 DeepSeek。</p>
               </div>
             </details>
           </div>
           <nav data-part="reader-pagination" class="reader-pagination" aria-label="PDF 翻页">
             <form data-part="page-form" class="tool-group page-group">
-              <button type="button" data-part="prev-page" class="tool icon-only" aria-label="上一页" aria-keyshortcuts="ArrowUp ArrowLeft" title="上一页（↑ 或 ←）"><svg class="icon"><use href="#i-left"/></svg></button>
+              <button type="button" data-part="prev-page" class="tool icon-only" aria-label="上一页" :aria-keyshortcuts="shortcuts.previous.join(' ')" :title="['上一页', shortcutLabel('previous')].join(' ')"><svg class="icon"><use href="#i-left"/></svg></button>
               <input data-part="page-number" aria-label="当前页，回车跳转" type="number" min="1" value="1"><span class="page-total">/ <span data-part="page-total">1</span></span>
-              <button type="button" data-part="next-page" class="tool icon-only" aria-label="下一页" aria-keyshortcuts="ArrowDown ArrowRight" title="下一页（↓ 或 →）"><svg class="icon"><use href="#i-right"/></svg></button>
+              <button type="button" data-part="next-page" class="tool icon-only" aria-label="下一页" :aria-keyshortcuts="shortcuts.next.join(' ')" :title="['下一页', shortcutLabel('next')].join(' ')"><svg class="icon"><use href="#i-right"/></svg></button>
             </form>
           </nav>
           <div class="tool-group zoom-group" aria-label="缩放">

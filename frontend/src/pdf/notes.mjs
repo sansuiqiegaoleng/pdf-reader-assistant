@@ -1,5 +1,6 @@
 import { annotationColors, annotationFont, annotationTextLayout, defaultAnnotationFontSize } from "./annotation-text.mjs";
-import { defaultInkWidth, inkGeometry, inkPath } from "./annotation-ink.mjs";
+import { matches } from "../shortcuts.mjs";
+import { defaultInkWidth, hitsInk, inkGeometry, inkPath } from "./annotation-ink.mjs";
 import { libraryDocument, saveLibraryDocument, saveLibraryAnnotation, saveLibraryCopy } from "./library.mjs";
 
 const svgNS = "http://www.w3.org/2000/svg";
@@ -52,8 +53,8 @@ function positionText(element, layout, viewport, scale) {
   element.style.lineHeight = layout.lineHeight * scale + "px";
 }
 
-function drawInk(marker, item, viewport) {
-  const { points, bounds: [left, top, right, bottom] } = inkGeometry(item, viewport);
+function drawInk(marker, item, viewport, geometry) {
+  const { points, bounds: [left, top, right, bottom] } = geometry;
   const width = right - left;
   const height = bottom - top;
   marker.style.left = left / viewport.width * 100 + "%";
@@ -90,6 +91,7 @@ export class PdfNotes {
     this.fontSizeInput.value = this.fontSize;
     this.fontSizeInput.addEventListener("change", () => this.setFontSize());
     const inkWidthInput = $("ink-width");
+    this.pageStrokes = new Map();
     this.inkWidth = defaultInkWidth;
     inkWidthInput.value = this.inkWidth;
     inkWidthInput.addEventListener("change", () => { this.inkWidth = Number(inkWidthInput.value); });
@@ -114,10 +116,11 @@ export class PdfNotes {
     });
     this.inline.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape" || (event.key === "Enter" && event.ctrlKey)) {
+      const cancel = matches("cancel", event);
+      if (cancel || matches("saveText", event)) {
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "Escape") this.exitMode();
+        if (cancel) this.exitMode();
         else this.finishInline(true);
       }
     });
@@ -150,7 +153,7 @@ export class PdfNotes {
       });
     }
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && this.move) {
+      if (this.move && !document.querySelector("dialog[open]") && matches("cancel", event)) {
         event.preventDefault();
         this.cancelMove();
       }
@@ -334,6 +337,7 @@ export class PdfNotes {
   setColor(color) {
     if (!this.reader.annotating) return;
     const mode = this.reader.mode;
+    if (this.reader.erasing) this.reader.setEraser(false);
     const defaultColor = annotationColors[mode];
     this.colors[mode] = color;
     this.colorInput.value = color;
@@ -355,6 +359,31 @@ export class PdfNotes {
     if (session) {
       session.fontSize = size;
       this.updateInline();
+    }
+  }
+
+  pageInk() {
+    const { items, pending } = this.current;
+    const visible = new Map();
+    for (const item of items.values()) {
+      if (item.kind === "ink" && item.page === this.reader.pageNumber) visible.set(item.id, item);
+    }
+    for (const edit of pending) {
+      if (!edit.after) visible.delete(edit.id);
+      else if (edit.after.kind === "ink" && edit.after.page === this.reader.pageNumber) visible.set(edit.id, edit.after);
+    }
+    return visible.values();
+  }
+
+  eraseInk(from, to) {
+    const { baseViewport, scale } = this.reader;
+    if (!this.current?.ready || !baseViewport) return;
+    for (const { stroke, geometry } of this.pageStrokes.values()) {
+      if (hitsInk(geometry, baseViewport, scale, from, to)) {
+        void this.enqueueEdit(this.current, {
+          id: stroke.id, before: stroke, after: null, checkRevision: true, expectedRevision: revisionOf(stroke),
+        });
+      }
     }
   }
 
@@ -777,16 +806,24 @@ export class PdfNotes {
     }
     this.cancelMove(false);
     if (this.inlineSession && this.inlineSession.annotation.page !== page) this.finishInline(true);
-    const visible = Array.from(current?.items.values() ?? []).filter((item) => item.page === page);
-    for (const edit of current?.pending ?? []) {
-      if (edit.after?.kind === "ink" && edit.after.page === page && !current.items.has(edit.id)) visible.push(edit.after);
-    }
+    const visible = Array.from(current?.items.values() ?? []).filter((item) => item.page === page && item.kind !== "ink");
+    if (current) visible.push(...this.pageInk());
     if (this.dialog.open && this.editing?.page === page && !current.items.has(this.editing.id)) {
       visible.push(this.editing);
     }
-    this.layer.replaceChildren(...visible.map((saved) => {
+    // Saving a stroke also refreshes the document. Reuse unchanged SVG paths and hit geometry.
+    const previousStrokes = this.pageStrokes;
+    this.pageStrokes = new Map();
+    const markers = visible.map((saved) => {
       const pending = pendingMoveFor(current, saved.id);
       const item = pending?.expectedRevision === revisionOf(saved) ? pending.after : saved;
+      const cached = previousStrokes.get(item.id);
+      if (item.kind === "ink" && cached && cached.viewport === this.reader.baseViewport &&
+          revisionOf(cached.stroke) === revisionOf(item)) {
+        cached.marker.classList.toggle("located", item.id === this.located);
+        this.pageStrokes.set(item.id, cached);
+        return cached.marker;
+      }
       const marker = document.createElement("button");
       marker.type = "button";
       marker.dataset.annotationId = item.id;
@@ -807,7 +844,12 @@ export class PdfNotes {
         if (item.color) marker.style.color = item.color;
         marker.textContent = layout.lines.join("\n");
       } else if (item.kind === "ink") {
-        if (this.reader.baseViewport) drawInk(marker, item, this.reader.baseViewport);
+        const viewport = this.reader.baseViewport;
+        if (viewport) {
+          const geometry = inkGeometry(item, viewport);
+          this.pageStrokes.set(item.id, { stroke: item, geometry, marker, viewport });
+          drawInk(marker, item, viewport, geometry);
+        }
       } else {
         marker.append(icon("note"));
       }
@@ -821,18 +863,29 @@ export class PdfNotes {
       });
       marker.addEventListener("dblclick", () => this.openEditor(saved));
       return marker;
-    }));
+    });
+    // Leave existing strokes attached when the next stroke arrives.
+    let cursor = this.layer.firstChild;
+    for (const marker of markers) {
+      if (marker === cursor) cursor = cursor.nextSibling;
+      else this.layer.insertBefore(marker, cursor);
+    }
+    while (cursor) {
+      const next = cursor.nextSibling;
+      cursor.remove();
+      cursor = next;
+    }
     this.updateInline();
   }
 
   render() {
     const current = this.current;
-    const items = Array.from(current.items.values())
+    const items = Array.from(current.items.values()).filter((item) => item.kind !== "ink")
       .sort((first, second) => first.page - second.page || first.y - second.y || first.x - second.x);
 
     this.element("undo-note").disabled = !current.undo.length || Boolean(current.pending.length);
     this.element("ink-mode").disabled = !current.ready;
-    this.element("export-notes").disabled = !items.length || Boolean(current.exporting);
+    this.element("export-notes").disabled = !current.items.size || Boolean(current.exporting);
     this.element("notes-empty").hidden = Boolean(items.length);
     this.onCount(items.length);
     const status = current.ready
@@ -853,7 +906,7 @@ export class PdfNotes {
       meta.append(icon(icons[item.kind]), `${annotationLabel(item.kind)} · 第 ${item.page} 页`);
       const content = document.createElement("span");
       content.className = "note-excerpt";
-      content.textContent = item.content || (item.kind === "ink" ? "手写笔画" : "区域高亮");
+      content.textContent = item.content || "区域高亮";
       jump.append(meta, content);
       jump.addEventListener("click", () => void this.locate(item));
       const edit = document.createElement("button");

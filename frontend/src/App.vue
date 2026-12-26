@@ -1,4 +1,5 @@
 <script setup>
+import { matches } from "./shortcuts.mjs";
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from "vue";
 import AppIcons from "./components/AppIcons.vue";
 import PdfDocumentColumns from "./components/PdfDocumentColumns.vue";
@@ -32,7 +33,7 @@ function selectView(value) {
 }
 
 function collapseReader(event) {
-  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing &&
+  if (matches("cancel", event) && !event.defaultPrevented && !event.isComposing &&
       readerExpanded.value && !document.querySelector("dialog[open]")) {
     readerExpanded.value = false;
   }

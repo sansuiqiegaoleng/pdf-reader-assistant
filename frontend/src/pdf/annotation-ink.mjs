@@ -45,6 +45,35 @@ export function inkGeometry(item, viewport) {
   return { points, bounds };
 }
 
+// Sample the eraser sweep in screen pixels, even for fast pointer movements.
+export function hitsInk(geometry, viewport, scale, from, to) {
+  const radius = 8 / scale;
+  const start = { x: from.x * viewport.width, y: from.y * viewport.height };
+  const dx = to.x * viewport.width - start.x;
+  const dy = to.y * viewport.height - start.y;
+  const { points, bounds: [left, top, right, bottom] } = geometry;
+  if (Math.max(start.x, start.x + dx) < left - radius || Math.min(start.x, start.x + dx) > right + radius ||
+      Math.max(start.y, start.y + dy) < top - radius || Math.min(start.y, start.y + dy) > bottom + radius) return false;
+
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / radius));
+  for (let i = 0; i <= steps; i++) {
+    const x = start.x + dx * i / steps;
+    const y = start.y + dy * i / steps;
+    for (let j = 0; j < points.length; j++) {
+      const a = points[j - 1] ?? points[j];
+      const b = points[j];
+      const vx = b.x - a.x;
+      const vy = b.y - a.y;
+      const lengthSquared = vx * vx + vy * vy;
+      const projection = lengthSquared ? ((x - a.x) * vx + (y - a.y) * vy) / lengthSquared : 0;
+      const t = Math.max(0, Math.min(1, projection));
+      const width = a.radius + t * (b.radius - a.radius);
+      if ((x - a.x - vx * t) ** 2 + (y - a.y - vy * t) ** 2 <= (radius + width) ** 2) return true;
+    }
+  }
+  return false;
+}
+
 export function traceInkPoint(path, point, previous) {
   const { x, y, radius: r } = point;
   if (previous) {
