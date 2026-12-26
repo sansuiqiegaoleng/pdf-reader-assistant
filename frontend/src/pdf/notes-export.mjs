@@ -1,6 +1,7 @@
 import { EncryptedPDFError, PDFDocument, PDFHexString, PDFString, StandardFonts } from "pdf-lib";
 
 import { annotationColors, annotationFont, annotationTextLayout } from "./annotation-text.mjs";
+import { inkGeometry, inkPath } from "./annotation-ink.mjs";
 
 const yellow = [1, .85, .33];
 const highlightOpacity = .47;
@@ -44,6 +45,32 @@ function toPdfCoordinates(viewport, item) {
   const bottom = y + item.height * viewport.height;
   const points = [convert(x, y), convert(right, y), convert(x, bottom), convert(right, bottom)];
   return { rect: getRectangle(points), quadPoints: points.flat() };
+}
+
+function inkAppearance(context, viewport, item, color) {
+  const { points, bounds: [left, top, right, bottom] } = inkGeometry(item, viewport);
+  const convert = (x, y) => viewport.convertToPdfPoint(x, y);
+  const rect = getRectangle([convert(left, top), convert(right, bottom)]);
+  const origin = convert(0, 0);
+  const horizontal = convert(1, 0);
+  const vertical = convert(0, 1);
+  const matrix = [
+    horizontal[0] - origin[0], horizontal[1] - origin[1],
+    vertical[0] - origin[0], vertical[1] - origin[1],
+    origin[0] - rect[0], origin[1] - rect[1],
+  ];
+  const operators = { M: "m", L: "l", C: "c", Z: "h" };
+  const path = inkPath(points, (command, values) => [...values, operators[command]].join(" "));
+  const transform = matrix.map((value) => value.toFixed(9)).join(" ");
+  const stream = context.flateStream(`q ${color.join(" ")} rg ${transform} cm ${path} f Q\n`, {
+    Type: "XObject", Subtype: "Form", FormType: 1, BBox: [0, 0, rect[2] - rect[0], rect[3] - rect[1]],
+    Resources: {},
+  });
+  const line = points.flatMap(({ x, y }) => convert(x, y));
+  return {
+    rect, appearance: { N: context.register(stream) },
+    inkList: [points.length === 1 ? line.concat(line) : line],
+  };
 }
 
 async function textAppearance(document, viewport, item) {
@@ -99,12 +126,13 @@ export async function writeAnnotations(file, pdfReader, items) {
     }
     const page = document.getPage(item.page - 1);
     const viewport = viewports.get(item.page);
-    const geometry = item.kind === "text" ? await textAppearance(document, viewport, item) : toPdfCoordinates(viewport, item);
-    const { rect, quadPoints, fontSize, appearance } = geometry;
-    const color = item.color ? pdfRgb(item.color) : yellow;
+    const color = item.color ? pdfRgb(item.color) : item.kind === "ink" ? pdfRgb(annotationColors.ink) : yellow;
+    const geometry = item.kind === "text" ? await textAppearance(document, viewport, item)
+      : item.kind === "ink" ? inkAppearance(context, viewport, item, color) : toPdfCoordinates(viewport, item);
+    const { rect, quadPoints, fontSize, appearance, inkList } = geometry;
     const annotation = {
       Type: "Annot",
-      Subtype: { note: "Text", highlight: "Highlight", text: "FreeText" }[item.kind],
+      Subtype: { note: "Text", highlight: "Highlight", text: "FreeText", ink: "Ink" }[item.kind],
       Rect: rect,
       C: color,
       P: page.ref,
@@ -120,6 +148,10 @@ export async function writeAnnotations(file, pdfReader, items) {
       delete annotation.C;
       annotation.DA = PDFString.of(`/Helv ${Number(fontSize.toFixed(3))} Tf ${item.color ? color.join(" ") : "0.45 0.16 0.34"} rg`);
       annotation.BS = { W: 0 };
+      annotation.AP = appearance;
+    } else if (item.kind === "ink") {
+      annotation.InkList = inkList;
+      annotation.BS = { W: item.inkWidth / viewport.userUnit, S: "S" };
       annotation.AP = appearance;
     } else {
       annotation.QuadPoints = quadPoints;

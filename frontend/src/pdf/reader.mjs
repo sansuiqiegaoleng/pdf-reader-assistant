@@ -1,4 +1,5 @@
 import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
+import { inkAnnotation, inkPoint, inkSample, maxInkPoints, traceInkPoint } from "./annotation-ink.mjs";
 
 const pdfAssets = "/vendor/pdfjs/";
 GlobalWorkerOptions.workerSrc = pdfAssets + "pdf.worker.min.mjs";
@@ -12,7 +13,7 @@ export function isPdfFile(file) {
 }
 
 export class PdfReader {
-  constructor({ root, isActive, onSelection, onCancelSelection, onOpen, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection }) {
+  constructor({ root, isActive, onSelection, onCancelSelection, onOpen, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection, inkStyle }) {
     this.root = root;
     this.isActive = isActive;
     this.element = (part) => root.querySelector(`[data-part="${part}"]`);
@@ -25,10 +26,12 @@ export class PdfReader {
     this.stopAnnotation = stopAnnotation;
     this.onPage = onPage;
     this.onTextSelection = onTextSelection;
+    this.inkStyle = inkStyle;
     this.surface = this.element("reader-surface");
     this.frame = this.element("page-frame");
     this.resizeHandle = this.element("page-resize");
     this.canvas = this.element("page-canvas");
+    this.inkPreview = this.element("ink-preview");
     this.layer = this.element("selection-layer");
     this.textLayer = this.element("pdf-text-layer");
     this.box = this.element("selection-box");
@@ -93,7 +96,10 @@ export class PdfReader {
     document.addEventListener("keyup", (event) => {
       if (event.key === "Control") this.controlHeld = event.ctrlKey;
     }, { signal });
-    window.addEventListener("blur", () => { this.controlHeld = false; }, { signal });
+    window.addEventListener("blur", () => {
+      this.controlHeld = false;
+      if (this.drag?.kind === "ink") this.cancelDrag();
+    }, { signal });
     document.addEventListener("selectionchange", () => {
       if (this.isActive()) this.queueTranslation();
     }, { signal });
@@ -258,10 +264,12 @@ export class PdfReader {
     this.element("annotation-layer").dataset.mode = mode;
     const indicator = this.element("reader-mode");
     indicator.dataset.mode = this.annotating ? "annotation" : mode;
-    const modeLabels = { browse: "浏览", select: "框选提问", highlight: "高亮", text: "文字批注" };
+    const modeLabels = { browse: "浏览", select: "框选提问", highlight: "高亮", text: "文字批注", ink: "手写批注" };
     indicator.textContent = modeLabels[mode];
     this.element("annotation-tools").hidden = !this.annotating;
     this.element("annotation-size").hidden = mode !== "text";
+    this.element("ink-size").hidden = mode !== "ink";
+    this.element("ink-mode").setAttribute("aria-pressed", mode === "ink");
     const instructions = { highlight: "拖动框出要高亮的区域", text: "点击或拖出文本框，点空白处保存" };
     this.element("annotation-hint").textContent = instructions[mode] || "";
     this.restoreSelection();
@@ -269,7 +277,7 @@ export class PdfReader {
   }
 
   get annotating() {
-    return this.mode === "highlight" || this.mode === "text";
+    return this.mode === "highlight" || this.mode === "text" || this.mode === "ink";
   }
 
   fitWidth() {
@@ -475,6 +483,10 @@ export class PdfReader {
 
   startDrag(event, captureTarget = this.layer) {
     if (event.button !== 0 || !event.isPrimary || !this.page) return;
+    if (this.mode === "ink") {
+      if (!this.drag && !this.pageResize && event.pointerType !== "touch") this.startInk(event);
+      return;
+    }
     if (this.mode === "browse") {
       if (this.textLayer.contains(event.target)) {
         clearTimeout(this.translationTimer);
@@ -496,6 +508,50 @@ export class PdfReader {
     this.paintSelection(null);
   }
 
+  startInk(event) {
+    event.preventDefault();
+    this.layer.setPointerCapture(event.pointerId);
+    const { color, width } = this.inkStyle();
+    const viewport = this.baseViewport;
+    const canvas = this.inkPreview;
+    canvas.width = this.canvas.width;
+    canvas.height = this.canvas.height;
+    const painter = canvas.getContext("2d");
+    painter.setTransform(canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0);
+    painter.fillStyle = color;
+    canvas.hidden = false;
+    this.drag = {
+      id: event.pointerId, kind: "ink", color, width, painter, viewport, points: [], minSpacing: .15,
+    };
+    this.extendInk(event);
+  }
+
+  extendInk(event) {
+    const { drag } = this;
+    const rect = this.layer.getBoundingClientRect();
+    const samples = event.getCoalescedEvents?.();
+    for (const sample of samples?.length ? samples : [event]) {
+      const previous = drag.points.at(-1);
+      const point = inkSample(sample, rect, previous);
+      const tip = inkPoint(point, drag.viewport, drag.width);
+      const lastTip = drag.lastTip;
+      if (lastTip) {
+        const distance = Math.hypot(tip.x - lastTip.x, tip.y - lastTip.y);
+        if (distance === 0 || (distance < drag.minSpacing && event.type !== "pointerup")) continue;
+      }
+      if (drag.points.length === maxInkPoints) {
+        // Thin out earlier samples in very long strokes so the pen can keep drawing.
+        drag.points = drag.points.filter((_, index) => index % 2 === 0 || index === maxInkPoints - 1);
+        drag.minSpacing *= 2;
+      }
+      drag.points.push(point);
+      drag.painter.beginPath();
+      traceInkPoint(drag.painter, tip, lastTip);
+      drag.painter.fill();
+      drag.lastTip = tip;
+    }
+  }
+
   rectangle(event) {
     const start = this.drag.start;
     const end = this.point(event);
@@ -510,7 +566,9 @@ export class PdfReader {
 
   moveDrag(event) {
     if (this.drag?.id !== event.pointerId) return;
-    if (this.drag.kind === "pan") {
+    if (this.drag.kind === "ink") {
+      this.extendInk(event);
+    } else if (this.drag.kind === "pan") {
       this.surface.scrollTo(this.drag.left - event.clientX + this.drag.x, this.drag.top - event.clientY + this.drag.y);
     } else if (this.drag.kind === "select" || this.drag.kind === "highlight") {
       this.paintSelection(this.rectangle(event));
@@ -528,6 +586,13 @@ export class PdfReader {
   endDrag(event) {
     if (this.drag?.id !== event.pointerId) return;
     const { kind, start } = this.drag;
+    if (kind === "ink") {
+      this.extendInk(event);
+      const { points, width, color } = this.drag;
+      this.cancelDrag();
+      this.onAnnotation({ ...inkAnnotation(points, width), kind, color, page: this.pageNumber });
+      return;
+    }
     const rectangle = kind === "pan" ? null : this.rectangle(event);
     this.cancelDrag();
     if (!rectangle) return;
@@ -560,6 +625,10 @@ export class PdfReader {
     const { id, kind, captureTarget = this.layer } = this.drag;
     this.drag = undefined;
     if (captureTarget.hasPointerCapture(id)) captureTarget.releasePointerCapture(id);
+    if (kind === "ink") {
+      this.inkPreview.hidden = true;
+      this.inkPreview.width = this.inkPreview.height = 1;
+    }
     this.layer.classList.remove("dragging");
     if (kind === "select") this.setMode("browse");
     else this.restoreSelection();

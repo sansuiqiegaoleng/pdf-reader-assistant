@@ -1,4 +1,4 @@
-export const annotationColors = { highlight: "#ffd854", text: "#722a57" };
+export const annotationColors = { highlight: "#ffd854", text: "#722a57", ink: "#18253a" };
 export const annotationFont = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
 export const defaultAnnotationFontSize = 16;
 export const annotationFontSizes = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];

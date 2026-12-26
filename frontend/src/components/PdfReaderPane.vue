@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import AnnotationDialog from "./AnnotationDialog.vue";
 import AnswerBody from "./AnswerBody.vue";
 import NotesPanel from "./NotesPanel.vue";
+import { inkWidths } from "../pdf/annotation-ink.mjs";
 import { annotationFontSizes } from "../pdf/annotation-text.mjs";
 import { librarySource } from "../pdf/library.mjs";
 import { PdfNotes } from "../pdf/notes.mjs";
@@ -52,7 +53,7 @@ async function openDocument() {
 
 async function prepareClose() {
   notes.deactivate();
-  await notes.current?.operations;
+  await notes.settle();
   if (notes.current?.pending.length) {
     reader.notice("有批注尚未保存，请重试保存后再关闭。");
     return false;
@@ -68,6 +69,7 @@ onMounted(() => {
     onCancelSelection: () => emit("cancel-selection"),
     onTextSelection: (text) => emit("text-selection", text),
     onAnnotation: (geometry) => notes.create(geometry),
+    inkStyle: () => ({ color: notes.colors.ink, width: notes.inkWidth }),
     startAnnotation: (tool) => notes.activate(tool),
     stopAnnotation: () => notes.exitMode(),
     onPage: () => notes.paintPage(),
@@ -106,6 +108,10 @@ onBeforeUnmount(() => {
       </button>
       <small v-if="document.pageCount" class="document-detail">共 {{ document.pageCount }} 页</small>
       <output :hidden="!document.pageCount" data-part="reader-mode" class="reader-mode" aria-label="当前模式" data-mode="browse">浏览</output>
+      <button v-show="document.pageCount" data-part="ink-mode" type="button" class="tool document-ink-mode"
+        aria-pressed="false" title="手写批注，按 Esc 退出" disabled @click="reader.mode === 'ink' ? notes.exitMode() : notes.activate('ink')">
+        <svg class="icon"><use href="#i-pen"/></svg>手写
+      </button>
       <button type="button" class="tool icon-only document-close" :aria-label="'关闭 ' + document.name" title="关闭文档"
         :disabled="document.closing" @click="emit('close')"><svg class="icon"><use href="#i-close"/></svg></button>
     </header>
@@ -126,6 +132,12 @@ onBeforeUnmount(() => {
             <option v-for="size in annotationFontSizes" :key="size" :value="size">{{ size }} 磅</option>
           </select>
         </label>
+        <label data-part="ink-size" class="annotation-size" hidden>
+          笔宽
+          <select data-part="ink-width" aria-label="手写笔宽">
+            <option v-for="width in inkWidths" :key="width" :value="width">{{ width }} 磅</option>
+          </select>
+        </label>
         <span data-part="annotation-hint"></span>
         <button data-part="undo-note" class="tool undo-note" type="button" title="撤销上一步批注" disabled><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
       </div>
@@ -141,6 +153,7 @@ onBeforeUnmount(() => {
                   <div data-part="selection-box" class="selection-box" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
                 </div>
                 <div data-part="annotation-layer" class="annotation-layer" data-mode="browse" aria-label="本页批注"></div>
+                <canvas data-part="ink-preview" class="ink-preview" width="1" height="1" aria-hidden="true" hidden></canvas>
                 <textarea data-part="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
               </div>
               <div data-part="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="PDF 页面缩放" :aria-controls="frameId"

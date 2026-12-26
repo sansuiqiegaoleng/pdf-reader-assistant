@@ -1,9 +1,10 @@
 import { annotationColors, annotationFont, annotationTextLayout, defaultAnnotationFontSize } from "./annotation-text.mjs";
+import { defaultInkWidth, inkGeometry, inkPath } from "./annotation-ink.mjs";
 import { libraryDocument, saveLibraryDocument, saveLibraryAnnotation, saveLibraryCopy } from "./library.mjs";
 
 const svgNS = "http://www.w3.org/2000/svg";
-const labels = { highlight: "高亮", note: "便签", text: "文字" };
-const icons = { highlight: "marker", note: "note", text: "text" };
+const labels = { highlight: "高亮", note: "便签", text: "文字", ink: "手写" };
+const icons = { highlight: "marker", note: "note", text: "text", ink: "pen" };
 const revisionOf = (item) => item ? String(item.revision ?? item.updated) : null;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const pendingMoveFor = (current, id) => current.pending.find((edit) => edit.id === id && edit.checkRevision && !edit.undoing);
@@ -51,6 +52,24 @@ function positionText(element, layout, viewport, scale) {
   element.style.lineHeight = layout.lineHeight * scale + "px";
 }
 
+function drawInk(marker, item, viewport) {
+  const { points, bounds: [left, top, right, bottom] } = inkGeometry(item, viewport);
+  const width = right - left;
+  const height = bottom - top;
+  marker.style.left = left / viewport.width * 100 + "%";
+  marker.style.top = top / viewport.height * 100 + "%";
+  marker.style.width = width / viewport.width * 100 + "%";
+  marker.style.height = height / viewport.height * 100 + "%";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", [left, top, width, height].join(" "));
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svgNS, "path");
+  path.setAttribute("d", inkPath(points));
+  path.setAttribute("fill", item.color ?? annotationColors.ink);
+  svg.append(path);
+  marker.append(svg);
+}
+
 export class PdfNotes {
   constructor({ reader, sidebar, floating, startAnnotating, showReader, onCount }) {
     const $ = this.element = (part) => reader.element(part)
@@ -70,12 +89,16 @@ export class PdfNotes {
     this.fontSizeInput = $("annotation-font-size");
     this.fontSizeInput.value = this.fontSize;
     this.fontSizeInput.addEventListener("change", () => this.setFontSize());
+    const inkWidthInput = $("ink-width");
+    this.inkWidth = defaultInkWidth;
+    inkWidthInput.value = this.inkWidth;
+    inkWidthInput.addEventListener("change", () => { this.inkWidth = Number(inkWidthInput.value); });
     this.inlineRequest = 0;
     this.pendingDocuments = new Set();
     this.pendingCopies = new Set();
     window.addEventListener("beforeunload", (event) => {
       const session = this.inlineSession;
-      if (this.pendingDocuments.size || this.pendingCopies.size ||
+      if (this.pendingDocuments.size || this.pendingCopies.size || this.current?.copyTimer !== undefined ||
           (session && (this.inline.value.trim() !== session.annotation.content ||
             session.fontSize !== (session.annotation.fontSize ?? defaultAnnotationFontSize)))) {
         event.preventDefault();
@@ -237,7 +260,7 @@ export class PdfNotes {
     const channel = this.channel;
     this.channel = undefined;
     channel?.close();
-    const operations = this.current?.operations;
+    const operations = this.settle();
     this.current = undefined;
     return operations;
   }
@@ -339,14 +362,14 @@ export class PdfNotes {
     const current = this.current;
     if (!current?.ready) return;
     this.located = undefined;
-    const color = this.colors[geometry.kind];
+    const color = geometry.color ?? this.colors[geometry.kind];
     const annotation = {
       ...geometry, id: crypto.randomUUID(),
       color: color === annotationColors[geometry.kind] ? null : color,
       content: "", updated: Date.now(),
     };
     if (annotation.kind === "text") annotation.fontSize = this.fontSize;
-    if (annotation.kind === "highlight") {
+    if (annotation.kind === "highlight" || annotation.kind === "ink") {
       void this.change(current, annotation, false);
     } else {
       this.openEditor(annotation);
@@ -357,6 +380,32 @@ export class PdfNotes {
     const result = current.operations.then(operation);
     current.operations = result.catch(() => {});
     return result;
+  }
+
+  async settle() {
+    const current = this.current;
+    if (!current) return;
+    await current.operations;
+    if (current.copyTimer === undefined) {
+      await current.operations;
+    } else {
+      this.cancelCopyTimer(current);
+      await this.queueChange(current, () => this.refreshCopy(current, current.document));
+    }
+  }
+
+  cancelCopyTimer(current) {
+    clearTimeout(current.copyTimer);
+    current.copyTimer = undefined;
+  }
+
+  deferInkCopy(current) {
+    // Stroke records are saved immediately. During handwriting, rebuild the PDF once the pen pauses.
+    this.cancelCopyTimer(current);
+    current.copyTimer = setTimeout(() => {
+      current.copyTimer = undefined;
+      void this.queueChange(current, () => this.refreshCopy(current, current.document));
+    }, 650);
   }
 
   change(current, annotation, remove, { checkRevision = false } = {}) {
@@ -414,7 +463,12 @@ export class PdfNotes {
         if (current.undo.length > 100) current.undo.shift();
       }
       this.applyDocument(current, result.document);
-      await this.refreshCopy(current, result.document);
+      if ((edit.after ?? result.before)?.kind === "ink") {
+        this.deferInkCopy(current);
+      } else {
+        this.cancelCopyTimer(current);
+        await this.refreshCopy(current, result.document);
+      }
       this.channel?.postMessage(current.id);
     }
     if (!current.pending.length) this.pendingDocuments.delete(current);
@@ -465,6 +519,7 @@ export class PdfNotes {
       if (!current.ready) await this.load(current);
       else if (current.pending.length) await this.flushEdits(current);
       else {
+        this.cancelCopyTimer(current);
         const document = await libraryDocument(current.id);
         this.applyDocument(current, document);
         await this.refreshCopy(current, document);
@@ -485,6 +540,7 @@ export class PdfNotes {
       const candidates = [...this.layer.children].reverse();
       candidates.sort((a, b) => Number(a.classList.contains("annotation-highlight")) - Number(b.classList.contains("annotation-highlight")));
       marker = candidates.find((candidate) => {
+        if (candidate.classList.contains("annotation-ink")) return false;
         const rect = candidate.getBoundingClientRect();
         return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
       });
@@ -561,8 +617,8 @@ export class PdfNotes {
     this.move = {
       current, item, marker, layer, bounds, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY,
       dx: 0, dy: 0, moved: false, renderSequence: this.reader.renderSequence,
-      x: parseFloat(marker.style.left) / 100,
-      y: parseFloat(marker.style.top) / 100,
+      x: item.kind === "ink" ? item.x : parseFloat(marker.style.left) / 100,
+      y: item.kind === "ink" ? item.y : parseFloat(marker.style.top) / 100,
       margin: item.kind === "text" ? parseFloat(marker.style.padding) : 0,
     };
     marker.setPointerCapture(event.pointerId);
@@ -581,8 +637,10 @@ export class PdfNotes {
       marker.classList.add("moving");
     }
     const currentLayer = this.layer.getBoundingClientRect();
-    move.dx = clamp(dx + layer.left - currentLayer.left, layer.left + margin - bounds.left, layer.right - margin - bounds.right);
-    move.dy = clamp(dy + layer.top - currentLayer.top, layer.top + margin - bounds.top, layer.bottom - margin - bounds.bottom);
+    move.dx = clamp(dx + layer.left - currentLayer.left,
+      Math.min(0, layer.left + margin - bounds.left), Math.max(0, layer.right - margin - bounds.right));
+    move.dy = clamp(dy + layer.top - currentLayer.top,
+      Math.min(0, layer.top + margin - bounds.top), Math.max(0, layer.bottom - margin - bounds.bottom));
     marker.style.translate = `${move.dx}px ${move.dy}px`;
   }
 
@@ -657,7 +715,7 @@ export class PdfNotes {
     this.element("note-heading").textContent = (existing ? "编辑" : "添加") + annotationLabel(annotation.kind);
     this.element("note-location").textContent = `第 ${annotation.page} 页`;
     this.text.value = annotation.content;
-    this.text.placeholder = annotation.kind === "note" ? "写下你的备注…" : "可为这块高亮添加备注…";
+    this.text.placeholder = annotation.kind === "highlight" ? "可为这块高亮添加备注…" : "写下你的备注…";
     this.element("delete-note").hidden = !existing;
     this.updateEditor();
     this.dialog.showModal();
@@ -666,7 +724,7 @@ export class PdfNotes {
   }
 
   updateEditor() {
-    this.element("save-note").disabled = this.saving || (this.editing && this.editing.kind !== "highlight" && !this.text.value.trim());
+    this.element("save-note").disabled = this.saving || (this.editing?.kind === "note" && !this.text.value.trim());
     this.element("close-note").disabled = Boolean(this.saving);
     this.element("delete-note").disabled = Boolean(this.saving);
     this.text.readOnly = Boolean(this.saving);
@@ -676,7 +734,7 @@ export class PdfNotes {
     const current = this.current;
     if (this.saving || !this.editing || !current?.ready) return;
     const annotation = { ...this.editing, content: this.text.value.trim(), updated: Date.now() };
-    if (!remove && annotation.kind !== "highlight" && !annotation.content) return;
+    if (!remove && annotation.kind === "note" && !annotation.content) return;
     this.saving = true;
     this.updateEditor();
     try {
@@ -720,6 +778,9 @@ export class PdfNotes {
     this.cancelMove(false);
     if (this.inlineSession && this.inlineSession.annotation.page !== page) this.finishInline(true);
     const visible = Array.from(current?.items.values() ?? []).filter((item) => item.page === page);
+    for (const edit of current?.pending ?? []) {
+      if (edit.after?.kind === "ink" && edit.after.page === page && !current.items.has(edit.id)) visible.push(edit.after);
+    }
     if (this.dialog.open && this.editing?.page === page && !current.items.has(this.editing.id)) {
       visible.push(this.editing);
     }
@@ -745,6 +806,8 @@ export class PdfNotes {
         positionText(marker, layout, viewport, this.reader.scale);
         if (item.color) marker.style.color = item.color;
         marker.textContent = layout.lines.join("\n");
+      } else if (item.kind === "ink") {
+        if (this.reader.baseViewport) drawInk(marker, item, this.reader.baseViewport);
       } else {
         marker.append(icon("note"));
       }
@@ -768,12 +831,13 @@ export class PdfNotes {
       .sort((first, second) => first.page - second.page || first.y - second.y || first.x - second.x);
 
     this.element("undo-note").disabled = !current.undo.length || Boolean(current.pending.length);
+    this.element("ink-mode").disabled = !current.ready;
     this.element("export-notes").disabled = !items.length || Boolean(current.exporting);
     this.element("notes-empty").hidden = Boolean(items.length);
     this.onCount(items.length);
     const status = current.ready
       ? "已保存到资料/" + current.document.copyName : "正在保存 PDF 到项目资料…";
-    this.element("notes-status").textContent = current.storageError || current.copyError || (current.copying || current.pending.length
+    this.element("notes-status").textContent = current.storageError || current.copyError || (current.copying || current.pending.length || current.copyTimer !== undefined
       ? "正在保存批注并更新 PDF…" : current.exportStatus || status);
     this.element("retry-notes-save").hidden = !current.storageError && !(current.copyError && current.retryCopy);
 
@@ -789,7 +853,7 @@ export class PdfNotes {
       meta.append(icon(icons[item.kind]), `${annotationLabel(item.kind)} · 第 ${item.page} 页`);
       const content = document.createElement("span");
       content.className = "note-excerpt";
-      content.textContent = item.content || "区域高亮";
+      content.textContent = item.content || (item.kind === "ink" ? "手写笔画" : "区域高亮");
       jump.append(meta, content);
       jump.addEventListener("click", () => void this.locate(item));
       const edit = document.createElement("button");

@@ -228,14 +228,23 @@ class LibraryStore {
         return value != null && value.matches("[0-9a-f]{64}");
     }
 
+    record InkPoint(Double x, Double y, Double pressure) {
+        boolean valid(double originX, double originY) {
+            return x != null && y != null && pressure != null
+                    && Annotation.normalized(x) && Annotation.normalized(y) && Annotation.normalized(pressure)
+                    && originX + x <= 1.000001 && originY + y <= 1.000001;
+        }
+    }
+
     record Annotation(String id, String kind, int page, double x, double y, Double width, Double height,
-                      Double boxWidth, String content, long updated, String revision, String color, Integer fontSize) {
+                      Double boxWidth, String content, long updated, String revision, String color, Integer fontSize,
+                      Integer inkWidth, List<InkPoint> inkPoints) {
         static boolean validId(String id) {
             return id != null && id.matches("[a-fA-F0-9-]{36}");
         }
 
         boolean valid() {
-            return validId(id) && kind != null && List.of("highlight", "note", "text").contains(kind)
+            return validId(id) && kind != null && List.of("highlight", "note", "text", "ink").contains(kind)
                     && page > 0 && normalized(x) && normalized(y)
                     && (!kind.equals("highlight") || (width != null && height != null
                     && width > 0 && height > 0 && normalized(width) && normalized(height)))
@@ -243,7 +252,15 @@ class LibraryStore {
                     && updated >= 0 && (revision == null || validId(revision))
                     && (color == null || color.matches("#[0-9a-fA-F]{6}"))
                     && (fontSize == null || (kind.equals("text")
-                    && List.of(10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48).contains(fontSize)));
+                    && List.of(10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48).contains(fontSize)))
+                    && validInk();
+        }
+
+        private boolean validInk() {
+            if (!kind.equals("ink")) return inkWidth == null && inkPoints == null;
+            return inkWidth != null && List.of(1, 2, 4, 6, 8).contains(inkWidth)
+                    && inkPoints != null && !inkPoints.isEmpty() && inkPoints.size() <= 8192
+                    && inkPoints.stream().allMatch(point -> point != null && point.valid(x, y));
         }
 
         private static boolean normalized(double value) {

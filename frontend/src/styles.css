@@ -63,6 +63,8 @@ a { color: var(--accent-strong); }
 .reader-mode { flex: none; padding: 3px 8px; border-radius: 5px; background: #eef0f5; color: #515b71; font-size: .77rem; font-weight: 650; white-space: nowrap; }
 .reader-mode[data-mode="select"] { color: var(--accent-strong); background: var(--accent-pale); }
 .reader-mode[data-mode="annotation"] { color: #6e4f20; background: #ffedb8; }
+.document-ink-mode { flex: none; }
+.document-ink-mode[aria-pressed="true"] { color: #6e4f20; background: #ffedb8; }
 .reader-file-actions { display: flex; align-items: center; gap: 6px; }
 .reader-header-compact .reader-file-actions .button { min-height: 29px; padding-inline: 8px; }
 .reader-file-notice { flex: none; margin: 0; padding: 5px 12px; color: var(--muted); background: #fcfbff; font-size: .8rem; }
@@ -195,7 +197,8 @@ a { color: var(--accent-strong); }
 body[data-resizing="pdf"] * { cursor: nwse-resize !important; }
 [data-part="page-canvas"] { display: block; pointer-events: none; }
 .selection-layer { position: absolute; inset: 0; user-select: none; }
-.selection-layer[data-mode="select"] { cursor: crosshair; touch-action: none; }
+.selection-layer:is([data-mode="select"], [data-mode="ink"]) { cursor: crosshair; touch-action: none; }
+.ink-preview { position: absolute; z-index: 3; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .selection-layer[data-mode="browse"] { cursor: grab; touch-action: auto; }
 .selection-layer.dragging { cursor: grabbing; }
 .textLayer {
@@ -361,7 +364,12 @@ body[data-resizing="pdf"] * { cursor: nwse-resize !important; }
 .annotation-layer { position: absolute; inset: 0; pointer-events: none; }
 .annotation-marker { position: absolute; margin: 0; border: 0; pointer-events: auto; cursor: grab; touch-action: none; user-select: none; }
 .annotation-marker.moving { cursor: grabbing; }
-.annotation-layer[data-mode="select"] .annotation-marker { pointer-events: none; }
+.annotation-layer:is([data-mode="select"], [data-mode="ink"]) .annotation-marker { pointer-events: none; }
+.annotation-marker.annotation-ink { padding: 0; background: transparent; pointer-events: none; }
+.annotation-ink svg { display: block; width: 100%; height: 100%; pointer-events: none; }
+.annotation-layer:not([data-mode="ink"], [data-mode="select"]) .annotation-ink path {
+  pointer-events: painted; stroke: transparent; stroke-width: 4px; vector-effect: non-scaling-stroke;
+}
 .annotation-highlight { padding: 0; border-radius: 2px; background: #ffd85478; mix-blend-mode: multiply; }
 .annotation-highlight:focus-visible, .annotation-highlight:hover { outline: 2px solid #ae7012; outline-offset: -2px; }
 .annotation-note { z-index: 1; display: grid; place-items: center; width: 29px; height: 29px; padding: 0; transform: translate(-50%, -50%); border: 1px solid #edb449; border-radius: 8px; color: #674105; background: #ffe39b; box-shadow: 0 2px 5px #52330028; }

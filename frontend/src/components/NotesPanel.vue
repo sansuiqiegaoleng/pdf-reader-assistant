@@ -16,7 +16,7 @@ defineProps({ documentName: String });
           <div data-part="notes-empty" class="empty-chat notes-empty">
             <span class="empty-chat-icon note-accent"><svg class="icon"><use href="#i-marker"/></svg></span>
             <h3>添加第一条批注</h3>
-            <p>按 Ctrl+M 高亮，或按 Ctrl+N 添加文字批注。</p>
+            <p>点击文档栏的「手写」，或按 Ctrl+M 高亮、Ctrl+N 添加文字批注。</p>
           </div>
           <ol data-part="notes-list" class="notes-list"></ol>
         </div>
