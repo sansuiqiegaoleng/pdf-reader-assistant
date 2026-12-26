@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from "vue";
 import AppIcons from "./components/AppIcons.vue";
+import PdfDocumentColumns from "./components/PdfDocumentColumns.vue";
 import PdfReaderPane from "./components/PdfReaderPane.vue";
 import PdfWorkspace from "./components/PdfWorkspace.vue";
 import ChatPanel from "./components/ChatPanel.vue";
@@ -254,15 +255,17 @@ onUnmounted(() => {
   <main class="workspace" :data-view="view">
     <PdfWorkspace :empty="!documents.length" :notice="fileNotice" :expanded="readerExpanded"
       @open="openFiles" @open-stored="openStored" @toggle-expanded="readerExpanded = !readerExpanded">
-      <PdfReaderPane v-for="item in documents" :key="item.id" :document="item" :active="item.id === activeId"
-        :translation="item.id === activeId ? translation : null" :expanded="readerExpanded"
-        @register="panes.set(item.id, $event)" @activate="activateDocument(item.id)" @close="closeDocument(item)"
-        @loaded="item.pageCount = $event" @annotation-count="item.annotationCount = $event"
-        @start-annotating="startAnnotating(item.id)" @show-reader="showDocument(item.id)"
-        @selection="(rectangle, capture) => selectDocumentRegion(item, rectangle, capture)"
-        @cancel-selection="item.id === selectionDocumentId && removeSelection()"
-        @text-selection="item.id === activeId && translateSelection($event)"
-        @configure-translation="openSettings(true)" @retry-translation="translateSelection(translation.source, true)"/>
+      <PdfDocumentColumns :documents="documents" v-slot="{ item }">
+        <PdfReaderPane :document="item" :active="item.id === activeId"
+          :translation="item.id === activeId ? translation : null" :expanded="readerExpanded"
+          @register="panes.set(item.id, $event)" @activate="activateDocument(item.id)" @close="closeDocument(item)"
+          @loaded="item.pageCount = $event" @annotation-count="item.annotationCount = $event"
+          @start-annotating="startAnnotating(item.id)" @show-reader="showDocument(item.id)"
+          @selection="(rectangle, capture) => selectDocumentRegion(item, rectangle, capture)"
+          @cancel-selection="item.id === selectionDocumentId && removeSelection()"
+          @text-selection="item.id === activeId && translateSelection($event)"
+          @configure-translation="openSettings(true)" @retry-translation="translateSelection(translation.source, true)"/>
+      </PdfDocumentColumns>
     </PdfWorkspace>
     <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整 PDF 和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
 

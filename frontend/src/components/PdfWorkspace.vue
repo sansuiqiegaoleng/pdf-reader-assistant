@@ -116,9 +116,7 @@ function pickPdf() {
         <button @click="showLibrary" class="button" type="button">打开资料</button>
       </div>
     </div>
-    <div v-else class="reader-documents" role="group" aria-label="已打开的 PDF">
-      <slot/>
-    </div>
+    <slot v-else/>
 
     <Teleport to="body">
       <div v-if="dragging" class="drop-overlay" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg>松开以打开 PDF</div>

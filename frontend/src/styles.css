@@ -66,9 +66,20 @@ a { color: var(--accent-strong); }
 .reader-file-actions { display: flex; align-items: center; gap: 6px; }
 .reader-header-compact .reader-file-actions .button { min-height: 29px; padding-inline: 8px; }
 .reader-file-notice { flex: none; margin: 0; padding: 5px 12px; color: var(--muted); background: #fcfbff; font-size: .8rem; }
-.reader-documents { display: flex; flex: 1; min-height: 0; overflow-x: auto; overscroll-behavior-x: contain; }
-.reader-document { display: flex; flex: 1 0 min(88%, 270px); flex-direction: column; min-width: 0; }
-.reader-document + .reader-document { border-inline-start: 1px solid #dcd5eb; }
+.reader-documents { container-type: inline-size; display: flex; flex: 1; min-height: 0; overflow-x: auto; overscroll-behavior-x: contain; }
+.reader-document-columns {
+  --document-grip-width: 9px;
+  --document-min-width: min(78cqi, 200px);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  inline-size: 100%;
+  min-inline-size: calc(var(--document-count) * min(88cqi, 270px) + (var(--document-count) - 1) * var(--document-grip-width));
+}
+.reader-document-column { display: flex; min-width: var(--document-min-width); min-height: 0; }
+.reader-document { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.document-width-grip { cursor: col-resize; }
+.document-width-grip::before { width: 3px; height: 30px; }
+.reader-documents.is-resizing * { cursor: col-resize !important; user-select: none; }
 .document-header { display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 3px 7px 3px 12px; background: #fcfbff; border-bottom: 1px solid var(--line); }
 .reader-document[data-active="true"] .document-header { background: #f4efff; border-bottom-color: #a489e5; }
 .document-title { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: transparent; text-align: start; color: var(--ink); font-weight: 700; }
@@ -106,6 +117,10 @@ a { color: var(--accent-strong); }
   .reader-tools .icon-only { min-width: 23px; }
   .reader-tools [data-part="page-number"] { width: 2.3rem; }
   .reader-tools [data-part="zoom-level"] { min-width: 2rem; }
+}
+@container (max-width: 255px) {
+  .reader-tools { grid-template-columns: auto minmax(0, 1fr); }
+  .reader-tools .zoom-group { grid-column: 1 / -1; justify-self: center; }
 }
 .tool-group { display: flex; align-items: center; gap: 3px; }
 .tool {
