@@ -54,7 +54,7 @@ function positionText(element, layout, viewport, scale) {
 }
 
 function drawInk(marker, item, viewport, geometry) {
-  const { points, bounds: [left, top, right, bottom] } = geometry;
+  const { runs, bounds: [left, top, right, bottom] } = geometry;
   const width = right - left;
   const height = bottom - top;
   marker.style.left = left / viewport.width * 100 + "%";
@@ -64,10 +64,26 @@ function drawInk(marker, item, viewport, geometry) {
   const svg = document.createElementNS(svgNS, "svg");
   svg.setAttribute("viewBox", [left, top, width, height].join(" "));
   svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(svgNS, "path");
-  path.setAttribute("d", inkPath(points));
-  path.setAttribute("fill", item.color ?? annotationColors.ink);
-  svg.append(path);
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", item.color ?? annotationColors.ink);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const paths = [];
+  for (const run of runs) {
+    const path = document.createElementNS(svgNS, "path");
+    const data = inkPath(run);
+    paths.push(data);
+    path.setAttribute("d", data);
+    path.setAttribute("stroke-width", run.width);
+    svg.append(path);
+  }
+  // Keep the selection target usable even for a one-point hard pen.
+  const target = document.createElementNS(svgNS, "path");
+  target.setAttribute("d", paths.join(" "));
+  target.setAttribute("stroke", "transparent");
+  target.setAttribute("stroke-width", "4");
+  target.setAttribute("vector-effect", "non-scaling-stroke");
+  svg.append(target);
   marker.append(svg);
 }
 
@@ -432,6 +448,10 @@ export class PdfNotes {
     // Stroke records are saved immediately. During handwriting, rebuild the PDF once the pen pauses.
     this.cancelCopyTimer(current);
     current.copyTimer = setTimeout(() => {
+      if (this.current === current && this.reader.drag?.kind === "ink") {
+        this.deferInkCopy(current);
+        return;
+      }
       current.copyTimer = undefined;
       void this.queueChange(current, () => this.refreshCopy(current, current.document));
     }, 650);
@@ -846,9 +866,9 @@ export class PdfNotes {
       } else if (item.kind === "ink") {
         const viewport = this.reader.baseViewport;
         if (viewport) {
-          const geometry = inkGeometry(item, viewport);
-          this.pageStrokes.set(item.id, { stroke: item, geometry, marker, viewport });
-          drawInk(marker, item, viewport, geometry);
+          const { points, bounds, runs } = inkGeometry(item, viewport);
+          this.pageStrokes.set(item.id, { stroke: item, geometry: { points, bounds }, marker, viewport });
+          drawInk(marker, item, viewport, { runs, bounds });
         }
       } else {
         marker.append(icon("note"));

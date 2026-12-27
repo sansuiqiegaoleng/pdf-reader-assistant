@@ -1,6 +1,6 @@
 import { keyCombo, regionHeld, shortcuts } from "../shortcuts.mjs";
 import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
-import { inkAnnotation, inkPoint, inkSample, maxInkPoints, traceInkPoint } from "./annotation-ink.mjs";
+import { inkAnnotation, InkPreview, inkSample, maxInkPoints } from "./annotation-ink.mjs";
 
 const pdfAssets = "/vendor/pdfjs/";
 GlobalWorkerOptions.workerSrc = pdfAssets + "pdf.worker.min.mjs";
@@ -14,7 +14,7 @@ export function isPdfFile(file) {
 }
 
 export class PdfReader {
-  constructor({ root, isActive, onSelection, onCancelSelection, onOpen, onAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection, eraseInk, inkStyle }) {
+  constructor({ root, isActive, onSelection, onCancelSelection, onOpen, onAnnotation, undoAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection, eraseInk, inkStyle }) {
     this.root = root;
     this.isActive = isActive;
     this.element = (part) => root.querySelector(`[data-part="${part}"]`);
@@ -23,6 +23,7 @@ export class PdfReader {
     this.onCancelSelection = onCancelSelection;
     this.onOpen = onOpen;
     this.onAnnotation = onAnnotation;
+    this.undoAnnotation = undoAnnotation;
     this.startAnnotation = startAnnotation;
     this.stopAnnotation = stopAnnotation;
     this.onPage = onPage;
@@ -35,6 +36,7 @@ export class PdfReader {
     this.resizeHandle = this.element("page-resize");
     this.canvas = this.element("page-canvas");
     this.inkPreview = this.element("ink-preview");
+    this.inkSegment = this.element("ink-segment");
     this.rawInk = (event) => {
       if (this.drag?.id !== event.pointerId || this.drag.kind !== "ink") return;
       this.drag.receivedRaw = true;
@@ -73,18 +75,19 @@ export class PdfReader {
 
     this.layer.addEventListener("pointerdown", (event) => this.startDrag(event));
     this.frame.addEventListener("pointerdown", (event) => {
-      if (this.mode !== "browse" || !(regionHeld(event) || this.heldModifier === shortcuts.value.region) || !event.isPrimary || !this.page
+      if (!this.regionGesture(event) || this.drag || this.pageResize || !event.isPrimary || !this.page
           || (event.button !== 0 && event.button !== 2)) return;
       if (event.target.closest("textarea")) return;
       event.preventDefault();
       event.stopPropagation();
-      this.setMode("select");
+      if (this.mode === "ink") this.layer.classList.add("selecting");
+      else this.setMode("select");
       this.layer.setPointerCapture(event.pointerId);
       this.drag = { id: event.pointerId, kind: "select", start: this.point(event) };
       this.paintSelection(null);
     }, true);
     this.frame.addEventListener("contextmenu", (event) => {
-      if (this.mode === "select" || (this.mode === "browse" && (regionHeld(event) || this.heldModifier === shortcuts.value.region))) {
+      if (this.mode === "select" || this.drag?.kind === "select" || this.regionGesture(event)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -106,7 +109,7 @@ export class PdfReader {
     }, { signal });
     window.addEventListener("blur", () => {
       this.heldModifier = null;
-      if (this.drag?.kind === "ink" || this.drag?.kind === "erase") this.cancelDrag();
+      if (this.drag?.kind === "ink" || this.drag?.kind === "erase" || this.drag?.kind === "select") this.cancelDrag();
     }, { signal });
     document.addEventListener("scroll", () => {
       if (this.drag?.kind === "ink") this.drag.rect = null;
@@ -138,13 +141,20 @@ export class PdfReader {
         return;
       }
       const dragging = Boolean(this.drag);
+      const selectingInInk = this.drag?.kind === "select" && this.mode === "ink";
       this.cancelDrag();
       this.clearTextSelection();
+      if (selectingInInk) return;
       if (this.annotating) this.stopAnnotation();
       else if (!dragging) this.onCancelSelection();
       return;
     }
     if (this.pageResize) return;
+    if (shortcuts.value.undo.includes(key) && (!editing || toolFocus || target === this.element("annotation-font-size"))) {
+      event.preventDefault();
+      if (!event.repeat && !this.drag) this.undoAnnotation();
+      return;
+    }
     const tool = ["highlight", "text", "ink", "eraser"].find(action => shortcuts.value[action].includes(key));
     if (tool && (!editing || toolFocus) && (tool !== "eraser" || this.mode === "ink")) {
       event.preventDefault();
@@ -280,8 +290,12 @@ export class PdfReader {
     this.element("annotation-size").hidden = mode !== "text";
     this.element("eraser").hidden = mode !== "ink";
     this.setEraser(false);
+    if (mode === "ink" && this.page) this.prepareInkPreview();
     if (mode !== "ink" && this.inkPreview.width > 1) {
+      this.inkPreview.hidden = true;
       this.inkPreview.width = this.inkPreview.height = 1;
+      this.inkSegment.hidden = true;
+      this.inkSegment.width = this.inkSegment.height = 1;
     }
     this.element("ink-mode").setAttribute("aria-pressed", mode === "ink");
     const instructions = { highlight: "拖动框出要高亮的区域", text: "点击或拖出文本框，点空白处保存" };
@@ -446,6 +460,7 @@ export class PdfReader {
       await task.promise;
       if (sequence !== this.renderSequence) return;
       this.page = page;
+      if (this.mode === "ink") this.prepareInkPreview();
       this.textViewport = viewport;
       this.layer.style.pointerEvents = "";
       if (this.mode === "browse") this.renderTextLayer();
@@ -495,12 +510,16 @@ export class PdfReader {
     this.onTextSelection("");
   }
 
-  point(event) {
-    const rect = this.layer.getBoundingClientRect();
+  point(event, rect = this.layer.getBoundingClientRect()) {
     return {
       x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
       y: clamp((event.clientY - rect.top) / rect.height, 0, 1),
     };
+  }
+
+  regionGesture(event) {
+    const allowed = this.mode === "browse" || (this.mode === "ink" && event.pointerType === "mouse");
+    return allowed && (regionHeld(event) || this.heldModifier === shortcuts.value.region);
   }
 
   startDrag(event, captureTarget = this.layer) {
@@ -530,35 +549,67 @@ export class PdfReader {
     this.paintSelection(null);
   }
 
+  prepareInkPreview() {
+    for (const canvas of [this.inkPreview, this.inkSegment]) {
+      if (canvas.width !== this.canvas.width) canvas.width = this.canvas.width;
+      if (canvas.height !== this.canvas.height) canvas.height = this.canvas.height;
+      canvas.hidden = false;
+      canvas.getContext("2d", { desynchronized: true });
+    }
+    // Request the OS ink trail before contact, without waiting on the first pen event.
+    if (this.inkPresenter === undefined && navigator.ink?.requestPresenter) {
+      this.inkPresenter = null;
+      navigator.ink.requestPresenter({ presentationArea: this.inkSegment })
+        .then((presenter) => { this.inkPresenter = presenter; })
+        .catch(() => { /* The browser can expose the API without platform support. */ });
+    }
+  }
+
+  presentInkTip(event) {
+    const { drag, inkPresenter } = this;
+    if (!inkPresenter || event.pointerType !== "pen" || !event.isTrusted) return;
+    const diameter = drag.preview.tip.radius * 2 * drag.rect.width / drag.preview.viewport.width;
+    try {
+      inkPresenter.updateInkTrailStartPoint(event, { color: drag.color, diameter });
+    } catch {
+      // Canvas has already painted the sample and stays active on failure.
+      this.inkPresenter = null;
+    }
+  }
+
   startInk(event) {
     event.preventDefault();
     this.layer.setPointerCapture(event.pointerId);
     if (this.erasing) {
-      this.drag = { id: event.pointerId, kind: "erase" };
+      // Pen contact can hide the native cursor during pointer capture.
+      const ring = document.createElement("span");
+      ring.className = "eraser-ring";
+      ring.setAttribute("aria-hidden", "true");
+      this.frame.append(ring);
+      this.layer.classList.add("erase-drag");
+      this.drag = { id: event.pointerId, kind: "erase", ring };
       this.extendErase(event);
       return;
     }
     const { color, width } = this.inkStyle();
     const viewport = this.baseViewport;
-    const canvas = this.inkPreview;
-    if (canvas.width !== this.canvas.width) canvas.width = this.canvas.width;
-    if (canvas.height !== this.canvas.height) canvas.height = this.canvas.height;
-    const painter = canvas.getContext("2d", { desynchronized: true });
-    painter.setTransform(canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0);
-    painter.fillStyle = color;
-    canvas.hidden = false;
+    this.prepareInkPreview();
+    const preview = new InkPreview(this.inkPreview.getContext("2d"), this.inkSegment.getContext("2d"), viewport, width, color);
     this.drag = {
-      id: event.pointerId, kind: "ink", color, width, painter, viewport, points: [], minSpacing: .15,
+      id: event.pointerId, kind: "ink", color, width, preview, points: [], minSpacing: .15,
       rect: this.layer.getBoundingClientRect(),
     };
     if ("onpointerrawupdate" in window) {
       this.frame.addEventListener("pointerrawupdate", this.rawInk, { passive: true });
     }
     this.extendInk(event);
+    this.presentInkTip(event);
   }
 
   extendErase(event) {
-    const point = this.point(event);
+    const rect = this.layer.getBoundingClientRect();
+    const point = this.point(event, rect);
+    this.drag.ring.style.transform = `translate(${event.clientX - rect.left}px, ${event.clientY - rect.top}px)`;
     this.eraseInk(this.drag.previous ?? point, point);
     this.drag.previous = point;
   }
@@ -566,28 +617,30 @@ export class PdfReader {
   extendInk(event) {
     const { drag } = this;
     const rect = drag.rect ??= this.layer.getBoundingClientRect();
-    const samples = event.getCoalescedEvents?.();
-    const { painter } = drag;
-    painter.beginPath();
+    const samples = event.type === "pointerrawupdate" || event.type === "pointermove"
+      ? event.getCoalescedEvents?.() : null;
+    let changed = false;
     for (const sample of samples?.length ? samples : [event]) {
       const previous = drag.points.at(-1);
       const point = inkSample(sample, rect, previous);
-      const tip = inkPoint(point, drag.viewport, drag.width);
-      const lastTip = drag.lastTip;
-      if (lastTip) {
-        const distance = Math.hypot(tip.x - lastTip.x, tip.y - lastTip.y);
-        if (distance === 0 || (distance < drag.minSpacing && event.type !== "pointerup")) continue;
+      if (previous) {
+        const dx = (point.x - previous.x) * rect.width;
+        const dy = (point.y - previous.y) * rect.height;
+        if (dx === 0 && dy === 0) continue;
+        if (event.type !== "pointerup" && dx * dx + dy * dy < drag.minSpacing * drag.minSpacing) continue;
       }
       if (drag.points.length === maxInkPoints) {
         // Thin out earlier samples in very long strokes so the pen can keep drawing.
         drag.points = drag.points.filter((_, index) => index % 2 === 0 || index === maxInkPoints - 1);
         drag.minSpacing *= 2;
+        drag.preview.clear();
+        for (const retained of drag.points) drag.preview.append(retained);
       }
       drag.points.push(point);
-      traceInkPoint(painter, tip, lastTip);
-      drag.lastTip = tip;
+      if (event.type !== "pointerup") drag.preview.append(point);
+      changed = true;
     }
-    painter.fill();
+    if (changed && event.type !== "pointerup") drag.preview.paint();
   }
 
   rectangle(event) {
@@ -610,6 +663,7 @@ export class PdfReader {
       // A pointermove replays the raw samples already painted since the previous move.
       if (!this.drag.receivedRaw) this.extendInk(event);
       this.drag.receivedRaw = false;
+      this.presentInkTip(event);
     } else if (this.drag.kind === "pan") {
       this.surface.scrollTo(this.drag.left - event.clientX + this.drag.x, this.drag.top - event.clientY + this.drag.y);
     } else if (this.drag.kind === "select" || this.drag.kind === "highlight") {
@@ -669,16 +723,20 @@ export class PdfReader {
 
   cancelDrag() {
     if (!this.drag) return;
-    const { id, kind, painter, captureTarget = this.layer } = this.drag;
+    if (this.drag.kind === "erase") {
+      this.drag.ring.remove();
+      this.layer.classList.remove("erase-drag");
+    }
+    const { id, kind, preview, captureTarget = this.layer } = this.drag;
     this.drag = undefined;
     if (captureTarget.hasPointerCapture(id)) captureTarget.releasePointerCapture(id);
     if (kind === "ink") {
       this.frame.removeEventListener("pointerrawupdate", this.rawInk);
-      this.inkPreview.hidden = true;
-      painter.clearRect(0, 0, this.inkPreview.width, this.inkPreview.height);
+      preview.clear();
     }
     this.layer.classList.remove("dragging");
-    if (kind === "select") this.setMode("browse");
+    this.layer.classList.remove("selecting");
+    if (kind === "select" && this.mode === "select") this.setMode("browse");
     else this.restoreSelection();
   }
 
@@ -688,7 +746,7 @@ export class PdfReader {
   }
 
   restoreSelection() {
-    const visible = (this.mode === "select" || this.mode === "browse") && this.selection?.page === this.pageNumber;
+    const visible = ["select", "browse", "ink"].includes(this.mode) && this.selection?.page === this.pageNumber;
     this.paintSelection(visible ? this.selection : null);
   }
 

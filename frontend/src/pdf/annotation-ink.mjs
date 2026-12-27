@@ -1,4 +1,4 @@
-export const defaultInkWidth = 2;
+export const defaultInkWidth = 1;
 export const inkWidths = [1, 2, 4, 6, 8];
 export const maxInkPoints = 8192;
 
@@ -24,25 +24,131 @@ export function inkAnnotation(points, inkWidth) {
   return { x, y, inkWidth, inkPoints };
 }
 
-export function inkPoint(point, viewport, width) {
-  return {
-    x: point.x * viewport.width,
-    y: point.y * viewport.height,
-    radius: width * (.45 + 1.1 * point.pressure) / 2,
-  };
+// Adapted from linjc/smooth-signature (MIT), drawSmoothLine and drawCurveLine.
+// https://github.com/linjc/smooth-signature/blob/master/src/index.ts
+// The license is distributed in public/vendor/smooth-signature/LICENSE.
+function penPoint(point, viewport, width) {
+  // Keep a hard pen's hairlines legible at small Chinese character sizes.
+  const diameter = Math.round(width * (.7 + .6 * point.pressure) * 32) / 32;
+  return { x: point.x * viewport.width, y: point.y * viewport.height, radius: diameter / 2 };
+}
+
+function between(a, b, t) {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+// Commit only the section behind the tip. A sharp turn goes through the
+// actual sample so that a short hook or a square corner survives smoothing.
+function advance(state, next, draw) {
+  const { tip, previous } = state;
+  if (!tip) {
+    state.start = state.tip = next;
+    return;
+  }
+  const dx = next.x - tip.x;
+  const dy = next.y - tip.y;
+  let corner = false;
+  if (previous) {
+    const ax = tip.x - previous.x;
+    const ay = tip.y - previous.y;
+    corner = ax * dx + ay * dy < .4 * Math.hypot(ax, ay) * Math.hypot(dx, dy);
+  }
+  const ratio = Math.abs(dx) + Math.abs(dy) <= 1 ? .5 : .3;
+  const straightStart = !previous || corner;
+  const end = straightStart ? tip : between(tip, next, ratio);
+  if (previous) draw(state.start, corner ? null : tip, end, tip.radius * 2);
+  state.start = end;
+  if (straightStart || ratio < .5) {
+    state.start = between(tip, next, 1 - ratio);
+    draw(end, null, state.start, tip.radius + next.radius);
+  }
+  state.previous = tip;
+  state.tip = next;
+}
+
+function paint(painter, from, control, to, width) {
+  painter.beginPath();
+  painter.lineWidth = width;
+  painter.moveTo(from.x, from.y);
+  if (control) painter.quadraticCurveTo(control.x, control.y, to.x, to.y);
+  else painter.lineTo(to.x, to.y);
+  painter.stroke();
+}
+
+function clearArea(painter, bounds) {
+  if (!bounds) return;
+  const [left, top, right, bottom] = bounds;
+  const { a, d } = painter.getTransform();
+  painter.clearRect(left - 2 / a, top - 2 / d, right - left + 4 / a, bottom - top + 4 / d);
+}
+
+function expand(bounds, point, padding) {
+  const box = bounds ?? [Infinity, Infinity, -Infinity, -Infinity];
+  box[0] = Math.min(box[0], point.x - padding);
+  box[1] = Math.min(box[1], point.y - padding);
+  box[2] = Math.max(box[2], point.x + padding);
+  box[3] = Math.max(box[3], point.y + padding);
+  return box;
+}
+
+export class InkPreview {
+  constructor(fixed, active, viewport, width, color) {
+    this.fixed = fixed;
+    this.active = active;
+    this.viewport = viewport;
+    this.width = width;
+    this.draw = (from, control, to, size) => paint(fixed, from, control, to, size);
+    for (const painter of [fixed, active]) {
+      painter.setTransform(painter.canvas.width / viewport.width, 0, 0, painter.canvas.height / viewport.height, 0, 0);
+      painter.strokeStyle = color;
+      painter.lineCap = "round";
+    }
+  }
+
+  append(point) {
+    const sample = penPoint(point, this.viewport, this.width);
+    this.bounds = expand(this.bounds, sample, this.width);
+    advance(this, sample, this.draw);
+  }
+
+  paint() {
+    // Show the latest sample immediately, including a tap or two-point stroke.
+    clearArea(this.active, this.activeBounds);
+    const { start, tip, width } = this;
+    paint(this.active, start, null, tip, tip.radius * 2);
+    this.activeBounds = expand(expand(null, start, width), tip, width);
+  }
+
+  clear() {
+    clearArea(this.fixed, this.bounds);
+    clearArea(this.active, this.activeBounds);
+    this.bounds = this.activeBounds = undefined;
+    this.previous = this.tip = this.start = undefined;
+  }
 }
 
 export function inkGeometry(item, viewport) {
-  const points = item.inkPoints.map((point) => inkPoint({
-    ...point, x: item.x + point.x, y: item.y + point.y,
+  const points = item.inkPoints.map((point) => penPoint({
+    x: item.x + point.x, y: item.y + point.y, pressure: point.pressure,
   }, viewport, item.inkWidth));
-  const bounds = [
-    Math.min(...points.map(({ x, radius }) => x - radius)),
-    Math.min(...points.map(({ y, radius }) => y - radius)),
-    Math.max(...points.map(({ x, radius }) => x + radius)),
-    Math.max(...points.map(({ y, radius }) => y + radius)),
-  ];
-  return { points, bounds };
+  const state = {};
+  const runs = [];
+  let bounds;
+  // Group equal widths to keep the SVG and PDF compact.
+  function draw(from, control, to, width) {
+    let run = runs.at(-1);
+    if (!run || run.width !== width) {
+      run = { width, start: from, segments: [] };
+      runs.push(run);
+    }
+    run.segments.push({ control, to });
+  }
+  for (const point of points) {
+    bounds = expand(bounds, point, item.inkWidth * .67);
+    advance(state, point, draw);
+  }
+  draw(state.start, null, state.tip, state.tip.radius * 2);
+  return { points, runs, bounds };
 }
 
 // Sample the eraser sweep in screen pixels, even for fast pointer movements.
@@ -74,34 +180,19 @@ export function hitsInk(geometry, viewport, scale, from, to) {
   return false;
 }
 
-export function traceInkPoint(path, point, previous) {
-  const { x, y, radius: r } = point;
-  if (previous) {
-    const { x: px, y: py, radius: pr } = previous;
-    const distance = Math.hypot(x - px, y - py);
-    if (distance > 0) {
-      const nx = (py - y) / distance;
-      const ny = (x - px) / distance;
-      path.moveTo(px + nx * pr, py + ny * pr);
-      path.lineTo(px - nx * pr, py - ny * pr);
-      path.lineTo(x - nx * r, y - ny * r);
-      path.lineTo(x + nx * r, y + ny * r);
-      path.closePath();
+export function inkPath(run, format = (operator, values) => [operator, ...values].join(" ")) {
+  let from = run.start;
+  const commands = [format("M", [round(from.x), round(from.y)])];
+  for (const { control, to } of run.segments) {
+    if (control) {
+      // PDF represents quadratic curves as equivalent cubic Beziers.
+      const a = between(from, control, 2 / 3);
+      const b = between(to, control, 2 / 3);
+      commands.push(format("C", [a.x, a.y, b.x, b.y, to.x, to.y].map(round)));
+    } else {
+      commands.push(format("L", [round(to.x), round(to.y)]));
     }
+    from = to;
   }
-  const k = r * .5522847498;
-  path.moveTo(x + r, y);
-  path.bezierCurveTo(x + r, y + k, x + k, y + r, x, y + r);
-  path.bezierCurveTo(x - k, y + r, x - r, y + k, x - r, y);
-  path.bezierCurveTo(x - r, y - k, x - k, y - r, x, y - r);
-  path.bezierCurveTo(x + k, y - r, x + r, y - k, x + r, y);
-  path.closePath();
-}
-
-export function inkPath(points, format = (operator, values) => [operator, ...values].join(" ")) {
-  const commands = [];
-  const command = (operator) => (...values) => commands.push(format(operator, values.map(round)));
-  const path = { moveTo: command("M"), lineTo: command("L"), bezierCurveTo: command("C"), closePath: command("Z") };
-  points.forEach((point, index) => traceInkPoint(path, point, points[index - 1]));
   return commands.join(" ");
 }

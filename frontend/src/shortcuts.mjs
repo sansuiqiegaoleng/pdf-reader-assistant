@@ -2,7 +2,7 @@ import { shallowRef } from "vue";
 
 export const actions = {
   previous: "上一页", next: "下一页", highlight: "高亮", text: "文字批注",
-  ink: "手写", eraser: "画笔 / 橡皮擦", cancel: "取消 / 退出模式",
+  ink: "手写", eraser: "画笔 / 橡皮擦", undo: "撤销批注", cancel: "取消 / 退出模式",
   saveText: "保存文字批注", send: "发送问答", newline: "问答换行",
 };
 
@@ -11,7 +11,7 @@ const defaults = {
   region: "Control",
   previous: ["ArrowUp", "ArrowLeft"], next: ["ArrowDown", "ArrowRight"],
   highlight: ["Control+M", mac ? "" : "M"], text: ["Control+N", mac ? "" : "N"],
-  ink: ["Control+W", "W"], eraser: ["Control+E", "E"], cancel: ["Escape"],
+  ink: ["Control+W", "W"], eraser: ["Control+E", "E"], undo: ["Control+Z"], cancel: ["Escape"],
   saveText: ["Control+Enter"], send: ["Enter"], newline: ["Shift+Enter"],
 };
 const storageKey = "pdf-reader.shortcuts.v1";
@@ -37,6 +37,11 @@ export function keyCombo(event) {
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (saved && !Object.hasOwn(saved, "undo")) {
+      const [combo] = defaults.undo;
+      const taken = Object.values(saved).some(keys => Array.isArray(keys) && keys.includes(combo));
+      saved.undo = [taken ? "" : combo];
+    }
     if (saved && Object.hasOwn(modifiers, saved.region) && Object.keys(actions).every(action =>
       Array.isArray(saved[action]) && saved[action].length === defaults[action].length &&
       saved[action].every(key => typeof key === "string"))) return saved;

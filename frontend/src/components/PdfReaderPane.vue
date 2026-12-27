@@ -70,6 +70,7 @@ onMounted(() => {
     onCancelSelection: () => emit("cancel-selection"),
     onTextSelection: (text) => emit("text-selection", text),
     onAnnotation: (geometry) => notes.create(geometry),
+    undoAnnotation: () => notes.undo(),
     eraseInk: (from, to) => notes.eraseInk(from, to),
     inkStyle: () => ({ color: notes.colors.ink, width: notes.inkWidth }),
     startAnnotation: (tool) => notes.activate(tool),
@@ -143,7 +144,8 @@ onBeforeUnmount(() => {
           </select>
         </label>
         <span data-part="annotation-hint"></span>
-        <button data-part="undo-note" class="tool undo-note" type="button" title="撤销上一步批注" disabled><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
+        <button data-part="undo-note" class="tool undo-note" type="button" disabled
+          :aria-keyshortcuts="shortcuts.undo.join(' ')" :title="['撤销上一步批注', shortcutLabel('undo')].join(' ')"><svg class="icon"><use href="#i-undo"/></svg>撤销</button>
       </div>
 
       <div class="reader-content">
@@ -158,6 +160,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div data-part="annotation-layer" class="annotation-layer" data-mode="browse" aria-label="本页批注"></div>
                 <canvas data-part="ink-preview" class="ink-preview" width="1" height="1" aria-hidden="true" hidden></canvas>
+                <canvas data-part="ink-segment" class="ink-preview" width="1" height="1" aria-hidden="true" hidden></canvas>
                 <textarea data-part="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
               </div>
               <div data-part="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="PDF 页面缩放" :aria-controls="frameId"
