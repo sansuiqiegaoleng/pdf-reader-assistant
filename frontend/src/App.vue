@@ -25,7 +25,6 @@ const activeDocument = computed(() => documents.value.find((item) => item.id ===
 const fileNotice = ref("");
 const panes = new Map();
 let nextDocumentId = 0;
-let selectionDocumentId;
 
 function selectView(value) {
   view.value = value;
@@ -41,9 +40,12 @@ function collapseReader(event) {
 
 const {
   key, globalPrompt, serverKey, hasKey, thread, question, messages, busy, error, status,
-  saveSettings, reset, selectRegion, send, stop,
+  saveSettings, reset, openChat, closeChat, folders, manage, refreshFolders, selectRegion, removeDraft, send, stop,
 } = useReaderChat({
-  showChat: () => selectView("chat"),
+  showChat: () => {
+    readerExpanded.value = false;
+    selectView("chat");
+  },
   focus: () => chat.value?.focus(),
   scroll: (force) => chat.value?.scrollDown(force),
   configureKey: () => openSettings(true),
@@ -112,6 +114,8 @@ function activateDocument(id) {
   panes.get(activeId.value)?.notes.deactivate();
   void translateSelection("");
   activeId.value = id;
+  openChat(activeDocument.value?.libraryId, activeDocument.value?.name);
+  panel.value = "chat";
 }
 
 function revealDocument(id) {
@@ -160,13 +164,16 @@ async function closeDocument(item) {
     if (item.pageCount) panel.value = "notes";
     return;
   }
+  if (item.libraryId && !documents.value.some(other => other !== item && other.libraryId === item.libraryId)
+      && closeChat(item.libraryId) === false) {
+    item.closing = false;
+    activateDocument(item.id);
+    panel.value = "chat";
+    return;
+  }
   const index = documents.value.indexOf(item);
   documents.value.splice(index, 1);
   panes.delete(item.id);
-  if (selectionDocumentId === item.id) {
-    selectionDocumentId = undefined;
-    reset();
-  }
   if (activeId.value === item.id) {
     const neighbor = documents.value[index] ?? documents.value[index - 1];
     activateDocument(neighbor?.id ?? null);
@@ -182,31 +189,33 @@ async function closeDocument(item) {
   }
 }
 
-function selectDocumentRegion(item, rectangle, capture) {
-  if (selectionDocumentId !== item.id) {
-    panes.get(selectionDocumentId)?.reader.clearSelection();
-    reset();
+function registerFile(item, id) {
+  if (item.libraryId === id) return;
+  item.libraryId = id;
+  if (activeId.value === item.id) {
+    openChat(id, item.name);
+    if (item.pendingRegion) selectRegion(...item.pendingRegion);
   }
-  selectionDocumentId = item.id;
-  selectRegion(rectangle, capture, item.name);
+  item.pendingRegion = null;
+}
+
+function selectDocumentRegion(item, rectangle, capture) {
+  activateDocument(item.id);
+  if (item.libraryId) selectRegion(rectangle, capture);
+  else item.pendingRegion = [rectangle, capture];
 }
 
 function removeSelection() {
-  if (!thread.value || thread.value.history.length || busy.value) return;
-  const id = selectionDocumentId;
-  const reader = panes.get(id)?.reader;
-  reader?.clearSelection();
-  selectionDocumentId = undefined;
-  reset();
+  const id = activeId.value;
+  if (!thread.value?.draft) return;
+  removeDraft();
+  panes.get(id)?.reader.clearSelection();
   selectView("reader");
-  panel.value = "chat";
-  activateDocument(id);
   revealDocument(id);
-  void nextTick(() => reader?.surface.focus({ preventScroll: true }));
 }
 
 function goToSelection(page) {
-  const id = selectionDocumentId;
+  const id = activeId.value;
   const reader = panes.get(id)?.reader;
   if (!reader) return;
   activateDocument(id);
@@ -264,10 +273,10 @@ onUnmounted(() => {
         <PdfReaderPane :document="item" :active="item.id === activeId"
           :translation="item.id === activeId ? translation : null" :expanded="readerExpanded"
           @register="panes.set(item.id, $event)" @activate="activateDocument(item.id)" @close="closeDocument(item)"
-          @loaded="item.pageCount = $event" @annotation-count="item.annotationCount = $event"
+          @registered-file="registerFile(item, $event)" @loaded="item.pageCount = $event" @annotation-count="item.annotationCount = $event"
           @start-annotating="startAnnotating(item.id)" @show-reader="showDocument(item.id)"
           @selection="(rectangle, capture) => selectDocumentRegion(item, rectangle, capture)"
-          @cancel-selection="item.id === selectionDocumentId && removeSelection()"
+          @cancel-selection="item.id === activeId && removeSelection()"
           @text-selection="item.id === activeId && translateSelection($event)"
           @configure-translation="openSettings(true)" @retry-translation="translateSelection(translation.source, true)"/>
       </PdfDocumentColumns>
@@ -280,7 +289,7 @@ onUnmounted(() => {
         <button id="sidebar-notes" class="tool mode" :aria-pressed="panel === 'notes'" @click="panel = 'notes'"><svg class="icon"><use href="#i-note"/></svg>批注<span v-if="activeDocument?.annotationCount" class="annotation-count">{{ activeDocument.annotationCount }}</span></button>
       </div>
       <ChatPanel ref="chat" v-show="panel === 'chat' || !activeDocument?.pageCount" v-model="question" :visible="panel === 'chat' || !activeDocument?.pageCount"
-        :thread="thread" :busy="busy" :messages="messages" :error="error" :status="status"
+        :thread="thread" :folders="folders" @manage="manage" @refresh-folders="refreshFolders" :busy="busy" :messages="messages" :error="error" :status="status"
         @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection"/>
       <div id="reader-notes-panels" v-show="panel === 'notes' && activeDocument?.pageCount" class="reader-notes-panels"></div>
       <div id="interaction-height-grip" class="layout-grip height-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整互动栏高度" aria-controls="interaction-pane" title="上下拖动调整互动栏高度，双击恢复"></div>

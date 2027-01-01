@@ -61,6 +61,18 @@ class LibraryApi {
         return localResponse(library.get(id));
     }
 
+    @GetMapping("/{id}/chat")
+    ResponseEntity<Chat.View> chat(@PathVariable String id) throws IOException {
+        return localResponse(library.chat(id).view());
+    }
+
+    @PostMapping(value = "/{id}/chat", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Chat.View> updateChat(HttpServletRequest request, @PathVariable String id,
+            @RequestBody Chat.Change change) throws IOException {
+        checkOrigin(request);
+        return localResponse(library.updateChat(id, change));
+    }
+
     @GetMapping("/{id}/source")
     ResponseEntity<FileSystemResource> source(@PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())

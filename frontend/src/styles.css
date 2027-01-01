@@ -279,7 +279,7 @@ body[data-resizing="pdf"] * { cursor: nwse-resize !important; }
 .reference-header .icon { width: 15px; height: 15px; }
 .selection-page { margin-left: auto; color: #6445a6; font-size: .75rem; padding: 3px 5px; border: 0; background: transparent; border-radius: 4px; }
 .selection-page:hover { background: #eee5ff; }
-#selection-image { display: block; width: 100%; max-height: 130px; object-fit: contain; background: #efebf7; border-top: 1px solid #ece6f5; }
+.reference img { display: block; width: 100%; max-height: 130px; object-fit: contain; background: #efebf7; border-top: 1px solid #ece6f5; }
 .selection-loading { padding: 8px 11px; font-size: .825rem; color: var(--muted); }
 .messages { margin: 16px 0 0; padding: 0; list-style: none; display: grid; gap: 14px; }
 .messages:empty { display: none; }
@@ -501,3 +501,14 @@ body[data-resizing="row"] * { cursor: row-resize !important; }
 .binding-row label { margin: 0; font: inherit; }
 .binding-row button, .binding-row select { padding: 6px 3px; border: 1px solid #ded4ef; border-radius: 7px; background: #faf8ff; color: var(--ink); overflow-wrap: anywhere; }
 .binding-row button:hover, .binding-row button[aria-pressed="true"] { background: #ede6ff; border-color: var(--accent); }
+
+.chat-controls { padding: 10px 18px; border-bottom: 1px solid var(--line); font-size: .82rem; color: #59457c; max-height: 30%; overflow: auto; }
+.chat-controls strong { display: block; }
+.chat-actions { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.chat-actions label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; white-space: nowrap; }
+.chat-actions button, .chat-actions select { color: inherit; background: #f6f3ff; border: 1px solid #e9e1f8; border-radius: 6px; padding: 5px; font: inherit; }
+.chat-actions select { min-width: 0; max-width: 100%; }
+.chat-actions button:disabled { opacity: .5; }
+.chat-controls summary, .chat-sources summary { cursor: pointer; }
+.chat-sources { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; margin-top: 8px; }
+.message-user .reference { display: block; max-width: 100%; margin-bottom: 6px; font-size: .8rem; color: inherit; }

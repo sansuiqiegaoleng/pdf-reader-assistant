@@ -206,6 +206,19 @@ class LibraryStore {
         return Files.isRegularFile(copyPath(doc), NOFOLLOW_LINKS) ? doc : doc.withPdfRevision(-1);
     }
 
+    synchronized Chat chat(String id) throws IOException {
+        var path = documentPath(id).resolve("chat.json");
+        if (Files.notExists(path, NOFOLLOW_LINKS)) return Chat.empty();
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw new IOException("Invalid chat file");
+        return json.readValue(path.toFile(), Chat.class);
+    }
+
+    synchronized Chat.View updateChat(String id, Chat.Change change) throws IOException {
+        var updated = chat(id).apply(change);
+        saveJson(documentPath(id).resolve("chat.json"), updated);
+        return updated.view();
+    }
+
     synchronized Path source(String id) {
         var path = documentPath(id).resolve("source");
         if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw missing();

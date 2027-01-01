@@ -62,7 +62,9 @@ export async function saveLibraryDocument(file, fingerprint, folderId) {
   if (annotations.length) {
     data.append("annotations", new Blob([JSON.stringify(annotations)], { type: "application/json" }));
   }
-  return request(base, { method: "POST", body: data });
+  const entry = await request(base, { method: "POST", body: data });
+  window.dispatchEvent(new CustomEvent("library-import", { detail: entry }));
+  return entry;
 }
 
 export function saveLibraryAnnotation(id, change) {
@@ -92,5 +94,11 @@ export function organizeLibrary(change) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
+  });
+}
+
+export function documentChat(id, change) {
+  return request(path(id) + "/chat", change && {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change),
   });
 }

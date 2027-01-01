@@ -1,4 +1,6 @@
-import { computed, reactive, ref } from "vue";
+import { documentChat, loadLibrary } from "./pdf/library.mjs";
+import { index, retrieve, warmLibrary } from "./knowledge.mjs";
+import { computed, onUnmounted, reactive, ref } from "vue";
 import { readAnswer } from "./read-answer.mjs";
 
 const KEY_NAME = "pdf-reader-deepseek-key";
@@ -23,12 +25,20 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
   const modelAvailable = ref(false);
   const hasKey = computed(() => Boolean(key.value || serverKey.value));
   const thread = ref(null);
-  const question = ref("");
-  const messages = ref([]);
-  const busy = ref(false);
-  const error = ref(null);
-  const status = ref("");
-  let activeRequest;
+  const sessions = new Map();
+  const question = computed({
+    get: () => thread.value?.question ?? "",
+    set: value => { if (thread.value) thread.value.question = value; },
+  });
+  const busy = computed(() => Boolean(thread.value?.controller));
+  const error = computed(() => thread.value?.error);
+  const status = computed(() => thread.value?.status || "");
+  const messages = computed(() => thread.value?.messages || []);
+  const folders = ref({});
+  const onImport = event => void index(event.detail).catch(() => {});
+  window.addEventListener("library-import", onImport);
+  onUnmounted(() => window.removeEventListener("library-import", onImport));
+  void warmLibrary().catch(() => {});
   let loadingConfig;
 
   function refreshConfig() {
@@ -51,139 +61,185 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
     writePreference("localStorage", PROMPT_NAME, globalPrompt.value);
     if (thread.value?.waitingForKey && hasKey.value) {
       thread.value.waitingForKey = false;
-      error.value = null;
+      thread.value.error = null;
       focus();
     }
   }
 
-  function abortPrevious() {
-    activeRequest?.abort();
-    activeRequest = undefined;
-    busy.value = false;
+  function refreshFolders() {
+    void loadLibrary().then(data => { folders.value = data.names; }).catch(() => {});
   }
 
-  function reset() {
-    abortPrevious();
-    thread.value = null;
-    error.value = null;
-    status.value = "";
-    messages.value = [];
-    question.value = "";
+  function showError(session, text, action, label = "重试") {
+    session.error = { text, action, label };
+    if (thread.value === session) scroll(true);
   }
 
-  function fail(text, action, label = "重试") {
-    error.value = { text, action, label };
-    status.value = text;
+  function applyView(session, view) {
+    Object.assign(session, {
+      revision: view.revision, scope: view.active.scope, archives: view.archives,
+      messages: view.active.turns.flatMap((turn, i) => [
+        { id: i * 2, role: "user", content: turn.question, page: turn.page, image: turn.image },
+        { id: i * 2 + 1, role: "assistant", content: turn.answer, finished: true,
+          incomplete: turn.incomplete, sources: turn.sources },
+      ]),
+    });
+    if (thread.value === session) scroll(true);
+  }
+
+  async function sync(session, change) {
+    if (session.saving) return;
+    session.saving = true;
+    session.error = null;
+    try {
+      const view = await documentChat(session.id, change);
+      applyView(session, view);
+      session.unsaved = false;
+      session.error = null;
+      if (["archive", "clear", "restore"].includes(change?.action)) {
+        session.draft = null;
+        session.question = session.status = "";
+      }
+    } catch (exception) {
+      session.unsaved = change?.action === "append" || session.unsaved;
+      if (exception.status === 409) {
+        showError(session, "其他窗口已更新对话。重新加载将舍弃本窗口未保存的回答。", () => sync(session), "重新加载");
+      } else {
+        showError(session, change ? "未能保存对话，请重试。" : "未能加载对话。", () => sync(session, change));
+      }
+    } finally { session.saving = false; }
+  }
+
+  function openChat(id, documentName) {
+    if (!id) {
+      thread.value = null;
+      return;
+    }
+    if (!sessions.has(id)) {
+      const session = reactive({ id, documentName, messages: [], archives: [], scope: "folder",
+        status: "", question: "", draft: null, error: null });
+      sessions.set(id, session);
+      void sync(session);
+    }
+    thread.value = sessions.get(id);
+    refreshFolders();
     scroll(true);
   }
 
-  async function captureRegion(current) {
-    error.value = null;
-    current.captureFailed = false;
-    try {
-      const image = await current.capture();
-      if (thread.value !== current) return;
-      current.image = image;
-      status.value = "选区已放入输入框。可以补充提示词后发送。";
-      if (matchMedia("(min-width: 741px)").matches) focus();
-    } catch {
-      if (thread.value !== current) return;
-      current.captureFailed = true;
-      fail("无法截取该区域，请重试或重新框选。", () => captureRegion(current));
+  function closeChat(id) {
+    const session = sessions.get(id);
+    if (!session) return;
+    if (session.unsaved) return false;
+    if (session.saving || session.controller) {
+      showError(session, "请先等待回答保存或停止生成，再关闭文件。");
+      return false;
     }
+    sessions.delete(id);
+    return true;
   }
 
-  function selectRegion(rectangle, capture, documentName) {
-    const unsent = thread.value && !thread.value.history.length && !busy.value ? question.value : "";
-    reset();
-    const current = reactive({
-      page: rectangle.page, documentName, capture, captureFailed: false, image: "",
-      history: [], firstPrompt: "", waitingForKey: false,
-    });
-    thread.value = current;
-    question.value = unsent;
+  function manage(action, target) {
+    const session = thread.value;
+    if (!session || session.saving || session.controller || session.unsaved) return;
+    if (["clear", "delete"].includes(action) && !window.confirm("永久删除这段对话和其中的截图？此操作无法撤销。")) return;
+    void sync(session, { revision: session.revision, action, target });
+  }
+
+  function removeDraft() {
+    if (!thread.value) return;
+    thread.value.draft = null;
+  }
+
+  async function selectRegion(rectangle, capture) {
+    const session = thread.value;
+    if (!session) return;
     showChat();
-    void captureRegion(current);
+    const draft = reactive({ page: rectangle.page, image: "" });
+    session.draft = draft;
+    try {
+      draft.image = await capture();
+      if (session === thread.value && session.draft === draft && matchMedia("(min-width: 741px)").matches) focus();
+    } catch {
+      draft.failed = true;
+    }
   }
 
   async function send() {
-    const current = thread.value;
-    if (!current?.image || activeRequest) return;
+    const session = thread.value;
+    if (!session || session.controller || session.saving || session.unsaved || session.revision == null) return;
     if (!modelAvailable.value || !hasKey.value) await refreshConfig();
-    const prompt = question.value.trim();
-    if (thread.value !== current || activeRequest || (current.history.length && !prompt)) return;
-    if (!modelAvailable.value) {
-      fail("本机模型服务未就绪，请检查启动窗口后重试。", send);
-      return;
-    }
+    const draft = session.draft;
+    const prompt = session.question.trim();
+    if (thread.value !== session || session.controller || session.saving || (draft ? !draft.image : !prompt)) return;
+    if (!modelAvailable.value) return showError(session, "本机模型服务未就绪，请检查启动窗口后重试。", send);
     if (!hasKey.value) {
-      current.waitingForKey = true;
-      fail("请在设置中配置 DeepSeek API 密钥。", configureKey, "打开设置");
+      session.waitingForKey = true;
+      showError(session, "请在设置中配置 DeepSeek API 密钥。", configureKey, "打开设置");
       configureKey();
       return;
     }
-
-    error.value = null;
-    question.value = "";
-    current.waitingForKey = false;
+    session.error = session.draft = null;
+    session.question = "";
     const controller = new AbortController();
-    activeRequest = controller;
-    busy.value = true;
-    status.value = "正在生成回答。";
-    const user = { id: crypto.randomUUID(), role: "user", content: prompt || "请解释这处选区" };
-    const assistant = reactive({ id: crypto.randomUUID(), role: "assistant", content: "", finished: false, incomplete: false });
-    messages.value.push(user, assistant);
+    session.controller = controller;
+    session.status = "正在检索资料…";
+    const user = { id: crypto.randomUUID(), role: "user", content: prompt || "请解释这处选区",
+      image: draft?.image, page: draft?.page };
+    const assistant = reactive({ id: crypto.randomUUID(), role: "assistant", content: "", finished: false });
+    const recent = session.messages.slice(-24);
+    const selection = draft || recent.findLast(message => message.image);
+    const history = recent.map(({ role, content }) => ({ role, content: content.slice(0, 6000) }));
+    session.messages.push(user, assistant);
     scroll(true);
-
-    const initial = !current.history.length;
-    const firstPrompt = initial ? prompt : current.firstPrompt;
-    const history = initial ? [] : current.history.concat({ role: "user", content: prompt });
     let renderTimer;
     let latest = "";
-    const stillActive = () => thread.value === current && activeRequest === controller;
     try {
+      const query = prompt || session.documentName.replace(/\.[^.]+$/, "");
+      const { hits, skipped } = await retrieve(session.id, session.scope, query, controller.signal, draft?.page);
+      controller.signal.throwIfAborted();
+      assistant.sources = hits.map(hit => hit.source);
+      session.status = session.scope === "off" ? "已关闭知识库检索" :
+        "检索到 " + hits.length + " 个片段" + (skipped ? " · " + skipped + " 份资料未提取到文字" : "");
       const headers = { "Content-Type": "application/json" };
       if (key.value) headers.Authorization = "Bearer " + key.value;
       const response = await fetch("/api/answer", {
         method: "POST", headers, signal: controller.signal,
-        body: JSON.stringify({ page: current.page, image: current.image, history, firstPrompt, globalPrompt: globalPrompt.value }),
+        body: JSON.stringify({ page: selection?.page, image: selection?.image, previousImage: !draft && !!selection,
+          history, prompt: user.content, globalPrompt: globalPrompt.value,
+          passages: hits.map(hit => hit.source + "\n" + hit.passage) }),
       });
       const result = await readAnswer(response, (content) => {
         latest = content;
         renderTimer ??= setTimeout(() => {
           renderTimer = undefined;
-          if (!stillActive() || assistant.finished) return;
-          scroll();
+          if (thread.value === session) scroll();
           assistant.content = latest;
         }, 75);
       });
-      if (!stillActive()) return;
-      scroll();
-      assistant.content = result.output;
-      assistant.finished = true;
-      assistant.incomplete = result.incomplete;
-      current.firstPrompt = firstPrompt;
-      current.history = history.concat({ role: "assistant", content: result.output });
-      status.value = "DeepSeek 已回答。";
+      clearTimeout(renderTimer);
+      Object.assign(assistant, { content: result.output, finished: true, incomplete: result.incomplete });
+      session.controller = null;
+      await sync(session, { revision: session.revision, action: "append", turn: {
+        question: user.content, answer: result.output, image: draft?.image, page: draft?.page,
+        incomplete: result.incomplete, sources: assistant.sources,
+      } });
     } catch (exception) {
-      if (!stillActive()) return;
-      messages.value.splice(-2);
-      question.value = prompt;
-      if (controller.signal.aborted) status.value = "回答已停止。";
-      else fail(exception.message || "回答失败，请重试。", send);
+      session.messages.splice(-2);
+      session.question = prompt;
+      session.draft ??= draft;
+      session.status = "";
+      if (!controller.signal.aborted) showError(session, exception.message || "回答失败，请重试。", send);
     } finally {
       clearTimeout(renderTimer);
-      if (stillActive()) {
-        activeRequest = undefined;
-        busy.value = false;
-      }
+      session.controller = null;
     }
   }
 
   void refreshConfig();
   return {
-    key, globalPrompt, serverKey, hasKey, thread, question, messages, busy, error, status,
-    saveSettings, reset, selectRegion, send,
-    stop: () => activeRequest?.abort(),
+    key, globalPrompt, serverKey, hasKey, thread, question, messages, busy, error, status, folders,
+    saveSettings, openChat, closeChat, manage, refreshFolders, selectRegion, removeDraft, send,
+    stop: () => thread.value?.controller?.abort(),
+    reset: () => sessions.forEach(session => session.controller?.abort()),
   };
 }

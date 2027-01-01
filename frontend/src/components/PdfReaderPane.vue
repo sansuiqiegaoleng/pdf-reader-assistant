@@ -12,7 +12,7 @@ import { PdfReader } from "../pdf/reader.mjs";
 
 const props = defineProps({ document: Object, active: Boolean, translation: Object, expanded: Boolean });
 const emit = defineEmits([
-  "register", "activate", "close", "loaded", "annotation-count", "start-annotating", "show-reader",
+  "registered-file", "register", "activate", "close", "loaded", "annotation-count", "start-annotating", "show-reader",
   "selection", "cancel-selection", "text-selection", "configure-translation", "retry-translation",
 ]);
 const root = ref(null);
@@ -93,6 +93,7 @@ onMounted(() => {
       return nextTick();
     },
     onCount: (count) => emit("annotation-count", count),
+    onRegistered: (id) => emit("registered-file", id),
   });
   emit("register", { reader, notes, prepareClose });
   void openDocument();
@@ -195,7 +196,7 @@ onBeforeUnmount(() => {
             <details class="reader-help">
               <summary class="tool icon-only" title="隐私说明" aria-label="隐私说明"><svg class="icon"><use href="#i-lock"/></svg></summary>
               <div class="reader-help-panel">
-                <p>文档保留在本机，提交的框选问答和选中的外文会发送至 DeepSeek。</p>
+                <p>对话与截图保存在本机。提问时会向 DeepSeek 发送问题、近期对话、相关资料片段和最近的框选截图。翻译时发送选中的文字。</p>
               </div>
             </details>
           </div>

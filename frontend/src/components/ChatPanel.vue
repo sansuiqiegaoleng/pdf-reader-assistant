@@ -6,13 +6,15 @@ import AnswerBody from "./AnswerBody.vue";
 const props = defineProps({
   visible: Boolean,
   thread: Object,
+  folders: Object,
   busy: Boolean,
   messages: { type: Array, required: true },
   error: Object,
   status: String,
 });
 const question = defineModel({ type: String, required: true });
-const emit = defineEmits(["submit", "stop", "remove", "jump"]);
+const emit = defineEmits(["submit", "stop", "remove", "jump", "manage", "refresh-folders"]);
+const locked = computed(() => props.busy || props.thread?.saving || props.thread?.unsaved || props.thread?.revision == null);
 const scroll = ref(null);
 const textarea = ref(null);
 let resizeObserver;
@@ -82,28 +84,59 @@ defineExpose({ focus, scrollDown });
       <span class="model"><span class="model-dot"></span>DeepSeek Flash</span>
     </header>
 
+    <div v-if="thread" class="chat-controls">
+      <strong class="selection-document" :title="thread.documentName">{{ thread.documentName }}</strong>
+      <div class="chat-actions">
+        <label>知识库
+          <select :key="thread.scope + String(thread.saving)" :value="thread.scope" :disabled="locked" @focus="emit('refresh-folders')"
+            @change="emit('manage', 'scope', $event.target.value)">
+            <option value="folder">所在文件夹</option>
+            <option value="file">仅当前文件</option>
+            <option value="all">全部资料</option>
+            <option value="off">关闭检索</option>
+            <option value="dir:none">默认文件夹</option>
+            <option v-for="(name, id) in folders" :key="id" :value="'dir:' + id">{{ name }}</option>
+            <option v-if="thread.scope.startsWith('dir:') && thread.scope !== 'dir:none' && !folders[thread.scope.slice(4)]"
+              :value="thread.scope">文件夹不可用</option>
+          </select>
+        </label>
+        <button :disabled="locked || !messages.length" @click="emit('manage', 'archive')">归档</button>
+        <button :disabled="locked || !messages.length" @click="emit('manage', 'clear')">删除</button>
+      </div>
+      <details v-if="thread.archives.length" :key="thread.id">
+        <summary>已归档 · {{ thread.archives.length }}</summary>
+        <div v-for="item in thread.archives" :key="item.id" class="chat-actions">
+          <span class="selection-document" :title="item.title">{{ item.title }}</span>
+          <span>{{ item.count }} 轮</span>
+          <button :disabled="locked" title="恢复并归档当前已有的问答" @click="emit('manage', 'restore', item.id)">恢复</button>
+          <button :disabled="locked" @click="emit('manage', 'delete', item.id)">删除</button>
+        </div>
+      </details>
+    </div>
     <div id="chat-scroll" ref="scroll" class="chat-scroll" tabindex="0" aria-label="对话记录">
       <div id="empty-chat" v-if="!thread" class="empty-chat">
         <span class="empty-chat-icon"><svg class="icon"><use href="#i-select"/></svg></span>
-        <h3>框选一处，开始解读</h3>
-        <p>在文档页面上拖出一个矩形，把选区放进输入框。可以补充提示词，再点击发送。</p>
+        <h3>打开文件，开始问答</h3>
+        <p>每份资料都有独立对话，重新打开后可以继续提问。</p>
       </div>
       <div id="conversation" v-else class="conversation">
-        <div v-if="thread.history.length || busy" id="selection-reference" class="reference">
-          <div class="reference-header">
-            <svg class="icon"><use href="#i-select"/></svg><strong class="selection-document" :title="thread.documentName">{{ thread.documentName }}</strong>
-            <button id="selection-page" class="selection-page" title="返回框选所在页" @click="emit('jump', thread.page)">第 {{ thread.page }} 页</button>
-          </div>
-          <img v-if="thread.image" id="selection-image" :src="thread.image" alt="当前框选区域截图">
-        </div>
+        <p v-if="!messages.length && !error" class="composer-note">
+          {{ thread.saving ? "正在加载对话…" : "直接提问或框选内容。发送时，相关资料片段和选区会交给 DeepSeek。" }}
+        </p>
         <ol id="messages" class="messages">
           <li v-for="message in messages" :key="message.id" :class="'message-' + message.role">
             <template v-if="message.role === 'assistant'">
               <div class="message-label">DeepSeek Flash</div>
               <AnswerBody :text="message.content" :finished="message.finished"/>
+              <details v-if="message.sources?.length" class="chat-sources">
+                <summary>检索来源 · {{ message.sources.length }}</summary>
+                <div v-for="(source, i) in message.sources" :key="i">[{{ i + 1 }}] {{ source }}</div>
+              </details>
               <p v-if="message.incomplete" class="composer-note">本次回答达到长度上限，可以继续追问。</p>
             </template>
-            <template v-else>{{ message.content }}</template>
+            <template v-else><button v-if="message.image" class="reference" @click="emit('jump', message.page)">
+              <img :src="message.image" alt="框选截图">返回第 {{ message.page }} 页
+            </button>{{ message.content }}</template>
           </li>
         </ol>
         <div v-if="error" id="chat-error" class="chat-error" role="status">
@@ -115,10 +148,10 @@ defineExpose({ focus, scrollDown });
 
     <div class="chat-footer">
       <form id="chat-form" class="composer" @submit.prevent="emit('submit')">
-        <div v-if="thread && !thread.history.length && !busy" id="draft-selection" class="draft-selection">
-          <img v-if="thread.image" id="draft-image" :src="thread.image" alt="">
+        <div v-if="thread?.draft" id="draft-selection" class="draft-selection">
+          <img v-if="thread.draft.image" id="draft-image" :src="thread.draft.image" alt="">
           <span id="draft-label" class="selection-document" :title="thread.documentName">
-            {{ thread.captureFailed ? "选区截图失败" : thread.documentName + " · 第 " + thread.page + " 页选区" + (thread.image ? "" : " · 截取中") }}
+            {{ thread.draft.failed ? "选区截图失败" : thread.documentName + " · 第 " + thread.draft.page + " 页选区" + (thread.draft.image ? "" : " · 截取中") }}
           </span>
           <button id="remove-draft" type="button" class="tool icon-only" aria-label="移除选区" title="移除选区" @click="emit('remove')">
             <svg class="icon"><use href="#i-close"/></svg>
@@ -127,18 +160,18 @@ defineExpose({ focus, scrollDown });
         <div class="composer-row">
           <label class="sr-only" for="question">输入提示词或追问</label>
           <textarea id="question" ref="textarea" v-model="question" rows="1" maxlength="6000"
-            :disabled="busy || !thread?.image"
-            :placeholder="busy ? '正在生成回答…' : !thread?.image ? '框选文档内容后即可输入…' : thread.history.length ? '继续询问这段内容…' : '可补充提示词…'"
+            :disabled="locked"
+            :placeholder="busy ? '正在生成回答…' : !thread ? '请先打开文件…' : thread.draft ? '可补充提示词…' : '输入问题或框选内容…'"
             @keydown="handleQuestionKey"></textarea>
           <button v-if="!busy" id="send-button" type="submit" class="send" aria-label="发送到 DeepSeek" title="发送到 DeepSeek"
-            :disabled="!thread?.image || (thread.history.length > 0 && !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>
+            :disabled="locked || (thread?.draft ? !thread.draft.image : !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>
           <button v-else id="stop-button" type="button" class="send" aria-label="停止回答" title="停止回答" @click="emit('stop')">
             <svg class="icon"><use href="#i-stop"/></svg>
           </button>
         </div>
       </form>
       <p class="composer-note">{{ composerHint }}</p>
-      <span id="chat-status" class="sr-only" role="status" aria-live="polite">{{ status }}</span>
+      <span id="chat-status" class="composer-note" role="status" aria-live="polite">{{ status }}</span>
     </div>
   </section>
 </template>

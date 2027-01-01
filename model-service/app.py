@@ -59,7 +59,7 @@ async def health(request: Request):
 
 @app.post("/internal/answer")
 async def answer(request: Request):
-    return await stream_reply(request, SelectionRequest, "选区或对话内容无效，请重新框选。")
+    return await stream_reply(request, SelectionRequest, "问题、选区或对话内容无效，请检查后重试。")
 
 
 @app.post("/internal/translate")

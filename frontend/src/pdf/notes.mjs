@@ -68,13 +68,14 @@ function drawInk(marker, item, viewport, geometry) {
 }
 
 export class PdfNotes {
-  constructor({ reader, sidebar, floating, startAnnotating, showReader, onCount }) {
+  constructor({ reader, sidebar, floating, startAnnotating, showReader, onCount, onRegistered }) {
     const $ = this.element = (part) => reader.element(part)
       ?? sidebar.querySelector(`[data-part="${part}"]`)
       ?? floating.querySelector(`[data-part="${part}"]`);
     this.events = new AbortController();
     const { signal } = this.events;
     this.onCount = onCount;
+    this.onRegistered = onRegistered;
     this.reader = reader;
     this.startAnnotating = startAnnotating;
     this.showReader = showReader;
@@ -286,6 +287,7 @@ export class PdfNotes {
         }
       }
       current.ready = true;
+      if (this.current === current) this.onRegistered(document.id);
       this.applyDocument(current, document);
       if (current.pending.length) await this.flushEdits(current);
       else await this.refreshCopy(current, document);

@@ -1,0 +1,153 @@
+import { librarySource, loadLibrary } from "./pdf/library.mjs";
+
+export function inScope({ documents, assignments }, id, scope) {
+  const folder = key => assignments[key] ?? "none";
+  return documents.filter(doc => {
+    if (scope === "all") return true;
+    if (scope === "file") return doc.id === id;
+    if (scope === "folder") return folder(doc.id) === folder(id);
+    return scope === "dir:" + folder(doc.id);
+  });
+}
+
+// Sparse term frequencies. Han bigrams avoid depending on an installed dictionary.
+function vector(text) {
+  const counts = new Map();
+  const add = term => counts.set(term, (counts.get(term) || 0) + 1);
+  const normalized = text.normalize("NFKC").toLowerCase().replace(/(\p{Script=Han}+)/gu, " $1 ");
+  for (const word of normalized.match(/[\p{L}\d]+/gu) || []) {
+    if (!/^\p{Script=Han}/u.test(word)) add(word);
+    else {
+      for (let i = 0; i < word.length; i++) {
+        add(word[i]);
+        if (i) add(word.slice(i - 1, i + 1));
+      }
+    }
+  }
+  return Array.from(counts, ([term, count]) => [term, 1 + Math.log(count)]);
+}
+
+export function chunks(text, page = null) {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const result = [];
+  for (let i = 0; i < clean.length; i += 700) {
+    const passage = clean.slice(i, i + 800);
+    result.push({ passage, page, terms: vector(passage) });
+    if (i + 800 >= clean.length) break;
+  }
+  return result;
+}
+
+export function rank(rows, query) {
+  const frequency = new Map();
+  for (const { terms } of rows) {
+    for (const [term] of terms) frequency.set(term, (frequency.get(term) || 0) + 1);
+  }
+  const idf = term => 1 + Math.log((1 + rows.length) / (1 + (frequency.get(term) || 0)));
+  const weights = new Map(vector(query).map(([term, tf]) => [term, tf * idf(term)]));
+  const norm = Math.hypot(...weights.values()) || 1;
+  return rows.map(({ terms, passage, source }) => {
+    let dot = 0, squared = 0;
+    for (const [term, tf] of terms) {
+      const value = tf * idf(term);
+      squared += value * value;
+      dot += value * (weights.get(term) || 0);
+    }
+    return { passage, source, score: dot / (Math.sqrt(squared) * norm || 1) };
+  }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
+}
+
+let database;
+async function cache(mode, operation) {
+  database ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open("reader-knowledge", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("chunks");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  const db = await database;
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("chunks", mode);
+    const request = operation(transaction.objectStore("chunks"));
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+async function extract(doc) {
+  if (!/\.(pdf|txt|md|markdown|docx?)$/i.test(doc.name)) return [];
+  const file = await librarySource(doc);
+  if (!/\.pdf$/i.test(doc.name)) {
+    const { openNative } = await import("./pdf/native.mjs");
+    const native = await openNative(file);
+    try { return chunks(native.element.textContent); }
+    finally { native.destroy(); }
+  }
+  const { loadPdf } = await import("./pdf/reader.mjs");
+  const task = loadPdf(new Uint8Array(await file.arrayBuffer()));
+  const result = [];
+  try {
+    const pdf = await task.promise;
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const { items } = await page.getTextContent();
+      result.push(...chunks(items.map(item => item.str || "").join(" ").replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, ""), n));
+      page.cleanup();
+    }
+    return result;
+  } finally { await task.destroy(); }
+}
+
+const pending = new Map();
+export function index(doc) {
+  if (!pending.has(doc.id)) {
+    const job = async () => {
+      const existing = await cache("readonly", store => store.get(doc.id)).catch(() => null);
+      if (existing) return existing;
+      const data = await extract(doc);
+      await cache("readwrite", store => store.put(data, doc.id)).catch(() => {});
+      return data;
+    };
+    pending.set(doc.id, job().finally(() => pending.delete(doc.id)));
+  }
+  return pending.get(doc.id);
+}
+
+export async function warmLibrary() {
+  const { documents } = await loadLibrary();
+  const keys = await cache("readonly", store => store.getAllKeys()).catch(() => []);
+  const known = new Set(keys);
+  const live = new Set(documents.map(doc => doc.id));
+  for (const key of known) {
+    if (!live.has(key)) await cache("readwrite", store => store.delete(key)).catch(() => {});
+  }
+  for (const doc of documents) {
+    if (!known.has(doc.id)) await index(doc).catch(() => {});
+  }
+}
+
+export async function retrieve(id, scope, query, signal, page) {
+  if (scope === "off") return { hits: [], skipped: 0 };
+  const docs = inScope(await loadLibrary(signal), id, scope);
+  const rows = [];
+  const current = [];
+  let skipped = 0;
+  for (const doc of docs) {
+    signal.throwIfAborted();
+    const data = await index(doc).catch(() => []);
+    if (!data.length) skipped++;
+    for (const chunk of data) {
+      const row = { ...chunk, source: doc.copyName + (chunk.page ? " · 第 " + chunk.page + " 页" : "") };
+      rows.push(row);
+      if (doc.id === id && (!page || chunk.page === page || !chunk.page)) current.push(row);
+    }
+  }
+  // Include the selected page, or an opening passage for broad questions like “总结本文”.
+  const hits = rank(rows, query);
+  if (current.length && (page || !hits.length || /总结|概括|本文|这篇|本文件|summari[sz]e/i.test(query))) {
+    if (!hits.some(hit => hit.passage === current[0].passage && hit.source === current[0].source)) {
+      hits.unshift(current[0]);
+    }
+  }
+  return { hits: hits.slice(0, 5), skipped };
+}
