@@ -1,8 +1,11 @@
 package com.pdfreader.web;
 
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,20 +25,46 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 @RestController
 class DesktopApi {
+    private static final String DIRECT = DesktopApi.class.getName() + ".direct";
+    record Mode(boolean direct) {}
     record Step(String action, Integer x, Integer y) {}
     record Result(boolean executed, String message) {}
     private final AtomicBoolean pending = new AtomicBoolean();
 
-    @PostMapping(value = "/api/desktop/step", consumes = MediaType.APPLICATION_JSON_VALUE)
-    Result step(HttpServletRequest request, @RequestBody Step step) throws Exception {
+    private static void checkOrigin(HttpServletRequest request) {
         if (!("http://" + request.getHeader("Host")).equals(request.getHeader("Origin"))
                 || !"same-origin".equals(request.getHeader("Sec-Fetch-Site"))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         }
+    }
+
+    private static boolean direct(HttpServletRequest request) {
+        var session = request.getSession(false);
+        return session != null && Boolean.TRUE.equals(session.getAttribute(DIRECT));
+    }
+
+    @GetMapping("/api/desktop/mode")
+    ResponseEntity<Mode> mode(HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Mode(direct(request)));
+    }
+
+    @PostMapping(value = "/api/desktop/mode", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Mode> configure(HttpServletRequest request, @RequestBody Mode mode) {
+        checkOrigin(request);
+        var session = request.getSession(mode.direct());
+        if (mode.direct()) session.setAttribute(DIRECT, true);
+        else if (session != null) session.removeAttribute(DIRECT);
+        return mode(request);
+    }
+
+    @PostMapping(value = "/api/desktop/step", consumes = MediaType.APPLICATION_JSON_VALUE)
+    Result step(HttpServletRequest request, @RequestBody Step step) throws Exception {
+        checkOrigin(request);
         if (!valid(step)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         if (GraphicsEnvironment.isHeadless()) return new Result(false, "当前环境没有可交互的桌面。");
         if (!pending.compareAndSet(false, true)) return new Result(false, "请先结束上一次桌面操作。");
         try {
+            boolean automatic = direct(request);
             var devices = GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices();
             if (devices.length != 1) return new Result(false, "为避免坐标偏移，桌面动作仅支持单显示器。");
             var bounds = devices[0].getDefaultConfiguration().getBounds();
@@ -46,10 +75,13 @@ class DesktopApi {
             robot.delay(3000);
             var region = bounds.intersection(new Rectangle(x - 180, y - 110, 360, 220));
             var before = robot.createScreenCapture(region);
-            if (!approve(step, before, x - region.x, y - region.y)) return new Result(false, "已取消桌面操作。");
+            if (!authorized(automatic, () -> approve(step, before, x - region.x, y - region.y))) {
+                return new Result(false, "已取消桌面操作。");
+            }
             robot.delay(450);
             var after = robot.createScreenCapture(region);
             if (!unchanged(before, after)) return new Result(false, "目标区域发生变化，已取消操作。");
+            if (automatic && !direct(request)) return new Result(false, "直接执行已关闭，已取消操作。");
             robot.mouseMove(x, y);
             if ("点击".equals(step.action)) {
                 robot.mousePress(InputEvent.BUTTON1_DOWN_MASK);
@@ -61,6 +93,10 @@ class DesktopApi {
         } finally {
             pending.set(false);
         }
+    }
+
+    static boolean authorized(boolean automatic, java.util.concurrent.Callable<Boolean> preview) throws Exception {
+        return automatic || preview.call();
     }
 
     static boolean valid(Step step) {
@@ -78,7 +114,7 @@ class DesktopApi {
         return true;
     }
 
-    // The local preview never leaves this process. A web request alone cannot approve an action.
+    // In manual mode the user approves the local preview, which never leaves this process.
     private boolean approve(Step step, BufferedImage image, int x, int y) throws Exception {
         var allowed = new AtomicBoolean();
         SwingUtilities.invokeAndWait(() -> {

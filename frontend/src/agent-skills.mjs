@@ -150,9 +150,6 @@ export async function localSkill(skill, { workspace, navigate, writeNote }, draf
   if (name === "电脑") {
     const step = desktopAction(value);
     if (step) {
-      if (!window.confirm("将执行一次" + step.action + "。确认后有 3 秒切换到目标窗口，随后请核对本机预览。")) {
-        throw new Error("已取消桌面操作。");
-      }
       const response = await fetch("/api/desktop/step", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(step),
       });

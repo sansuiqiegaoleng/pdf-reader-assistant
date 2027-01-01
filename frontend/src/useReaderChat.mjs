@@ -218,7 +218,8 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     const controller = new AbortController();
     session.controller = controller;
     session.executing = Boolean(step);
-    session.status = skill ? "正在使用技能 · " + skill.name : "正在检索资料…";
+    session.status = step ? "请在 3 秒内切换到目标窗口。" :
+      skill ? "正在使用技能 · " + skill.name : "正在检索资料…";
     const user = { id: crypto.randomUUID(), role: "user", content: prompt || "请解释这处选区",
       image: draft?.image, page: draft?.page };
     const assistant = reactive({ id: crypto.randomUUID(), role: "assistant", content: "", finished: false });
