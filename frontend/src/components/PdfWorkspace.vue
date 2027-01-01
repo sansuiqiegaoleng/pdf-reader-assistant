@@ -17,12 +17,12 @@ onMounted(() => {
   const targetsLibrary = event => !!event.target.closest?.("[data-import-files]");
   window.addEventListener("dragenter", (event) => {
     if (!includesFiles(event)) return;
-    event.preventDefault();
+    if (!event.target.hasAttribute?.("data-native-drop")) event.preventDefault();
     fileDrags++;
     dragging.value = true;
   }, { signal });
   window.addEventListener("dragover", (event) => {
-    if (!includesFiles(event)) return;
+    if (!includesFiles(event) || event.target.hasAttribute?.("data-native-drop")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
     overLibrary.value = targetsLibrary(event);
@@ -37,7 +37,7 @@ onMounted(() => {
     fileDrags = 0;
     dragging.value = false;
     overLibrary.value = false;
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || event.target.hasAttribute?.("data-native-drop")) return;
     event.preventDefault();
     const files = Array.from(event.dataTransfer.files);
     if (!files.length) return;

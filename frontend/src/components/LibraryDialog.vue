@@ -9,6 +9,7 @@ const props = defineProps({ isLibraryOpen: Function, draggingFiles: Boolean });
 const emit = defineEmits(["open"]);
 const dialog = ref(null);
 const fileInput = ref(null);
+const dropInput = ref(null);
 const importStatus = ref("");
 const nameInput = ref(null);
 const documents = ref([]);
@@ -116,8 +117,10 @@ async function show(files = []) {
 function dragOverFiles(event) {
   const transfer = event.dataTransfer;
   if (!transfer.types.includes("Files")) return;
-  event.preventDefault();
-  transfer.dropEffect = "copy";
+  if (event.target !== dropInput.value) {
+    event.preventDefault();
+    transfer.dropEffect = "copy";
+  }
   incomingCount.value = Array.from(transfer.items).filter(item => item.kind === "file").length;
   dropTarget.value = event.target.closest("[data-library-folder]")?.dataset.libraryFolder ?? "";
 }
@@ -125,6 +128,9 @@ function dragOverFiles(event) {
 function dropFiles(event) {
   const transfer = event.dataTransfer;
   if (!transfer.types.includes("Files") && !transfer.files.length) return;
+  // Leave the native multiple input's drop action intact. Its change event
+  // supplies the FileList after the browser has resolved the OS selection.
+  if (event.target === dropInput.value) return;
   event.preventDefault();
   const folder = event.target.closest("[data-library-folder]")?.dataset.libraryFolder;
   dropTarget.value = "";
@@ -136,7 +142,7 @@ function dropFiles(event) {
   // providers expose an entry even when getAsFile() returns null.
   const files = Array.from(transfer.files);
   const items = Array.from(transfer.items).filter(item => item.kind === "file");
-  const count = Math.max(incomingCount.value, files.length, items.length);
+  const count = Math.max(files.length, items.length);
   incomingCount.value = 0;
   if (!count) {
     error.value = "无法读取拖入的文件，请选择本地文件或使用“导入文件”。";
@@ -171,6 +177,12 @@ function chooseFiles(event) {
   const files = Array.from(event.target.files);
   event.target.value = "";
   void importFiles(files);
+}
+
+function pasteFiles(event) {
+  if (!canDrop.value || !event.clipboardData?.files.length) return;
+  event.preventDefault();
+  void importFiles(Array.from(event.clipboardData.files));
 }
 
 async function importFiles(files, folder = active.value) {
@@ -293,6 +305,7 @@ async function save(action) {
 
 <template>
   <dialog ref="dialog" class="settings-dialog library-dialog" aria-labelledby="library-title"
+    @paste="pasteFiles"
     @dragenter.capture="dragOverFiles" @dragover.capture="dragOverFiles" @drop.capture="dropFiles"
     :class="{ importing: draggingFiles && canDrop }"
     @close="browse('none')" @cancel="busy && $event.preventDefault()">
@@ -364,11 +377,13 @@ async function save(action) {
           </ul>
         </section>
         <LibraryPreview v-if="preview" :key="preview.id" :entry="preview" @open="openEntry(preview)"/>
-        <div v-else class="hint">单击文件预览，或将多份文件一起拖入此处</div>
-        <div v-if="draggingFiles && canDrop" class="drop-hint">
+        <div v-else class="hint">单击预览，拖入多份文件或按 Ctrl+V 粘贴</div>
+        <div v-show="draggingFiles && canDrop" class="drop-hint">
           <svg class="icon"><use href="#i-upload"/></svg>
-          <strong>松开导入{{ incomingCount ? " " + incomingCount + " 份" : "" }}文件</strong>
+          <strong>松开导入{{ incomingCount > 1 ? " " + incomingCount + " 份" : "所选" }}文件</strong>
           <span>目标文件夹 · {{ folders[dropTarget || active] }}</span>
+          <input ref="dropInput" data-native-drop type="file" multiple tabindex="-1"
+            aria-label="拖入多份资料" @change="chooseFiles">
         </div>
       </div>
     </fieldset>
@@ -386,6 +401,8 @@ async function save(action) {
   color: var(--accent-strong); font-size: .95rem; overflow-wrap: anywhere; text-align: center;
 }
 .drop-hint .icon { width: 32px; height: 32px; }
+.drop-hint input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: auto; }
+.drop-hint input:disabled { pointer-events: none; }
 .dialog-head { flex-wrap: wrap; }
 .import-status, [role=alert] { overflow-wrap: anywhere; }
 .import-status { margin: 8px 0 0; }
