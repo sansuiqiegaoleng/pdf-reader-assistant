@@ -7,12 +7,14 @@ defineProps({ isLibraryOpen: Function, expanded: Boolean, empty: Boolean, notice
 const emit = defineEmits(["open", "open-stored", "toggle-expanded"]);
 const libraryDialog = ref(null);
 const dragging = ref(false);
+const overLibrary = ref(false);
 const events = new AbortController();
 
 onMounted(() => {
   const { signal } = events;
   let fileDrags = 0;
   const includesFiles = (event) => event.dataTransfer.types.includes("Files");
+  const targetsLibrary = event => !!event.target.closest?.("[data-import-files]");
   window.addEventListener("dragenter", (event) => {
     if (!includesFiles(event)) return;
     event.preventDefault();
@@ -23,18 +25,25 @@ onMounted(() => {
     if (!includesFiles(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
+    overLibrary.value = targetsLibrary(event);
   }, { signal });
   window.addEventListener("dragleave", () => {
     fileDrags = Math.max(0, fileDrags - 1);
     dragging.value = fileDrags > 0;
+    if (!dragging.value) overLibrary.value = false;
   }, { signal });
   window.addEventListener("drop", (event) => {
     if (!includesFiles(event)) return;
     event.preventDefault();
     fileDrags = 0;
     dragging.value = false;
+    overLibrary.value = false;
     const files = Array.from(event.dataTransfer.files);
-    if (files.length && !libraryDialog.value.handleDrop(files)) emit("open", files);
+    if (!files.length) return;
+    const folder = event.target.closest?.("[data-library-folder]")?.dataset.libraryFolder;
+    if (libraryDialog.value.handleDrop(files, folder)) return;
+    if (targetsLibrary(event)) void libraryDialog.value.show(files);
+    else emit("open", files);
   }, { signal });
 });
 
@@ -49,7 +58,7 @@ onUnmounted(() => events.abort());
         <span class="reader-heading">文档</span>
       </div>
       <div class="reader-file-actions">
-        <button id="open-library" class="button" type="button" @click="libraryDialog.show()">
+        <button id="open-library" class="button" type="button" data-import-files @click="libraryDialog.show()">
           <svg class="icon"><use href="#i-folder"/></svg>资料
         </button>
       </div>
@@ -77,7 +86,7 @@ onUnmounted(() => events.abort());
         </div>
         <h2>打开文档</h2>
         <p>从资料中导入或打开文件，也可直接拖入多份文档并排阅读。</p>
-        <button @click="libraryDialog.show()" class="button primary" type="button">
+        <button data-import-files @click="libraryDialog.show()" class="button primary" type="button">
           <svg class="icon"><use href="#i-folder"/></svg>打开资料
         </button>
       </div>
@@ -85,10 +94,19 @@ onUnmounted(() => events.abort());
     <slot v-else/>
 
     <Teleport to="body">
-      <div v-if="dragging" class="drop-overlay" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg>松开以打开文件</div>
+      <div v-if="dragging" class="drop-overlay" aria-hidden="true">
+        <svg class="icon"><use href="#i-upload"/></svg>
+        {{ overLibrary ? "松开以批量导入默认文件夹" : "松开以打开阅读" }}
+        <div data-import-files class="import-zone" :class="{ targeted: overLibrary }">拖到这里导入资料</div>
+      </div>
     </Teleport>
     <div id="reader-height-grip" class="layout-grip height-grip" :hidden="expanded" role="separator" tabindex="0"
       aria-orientation="horizontal" aria-label="调整文档区域高度" aria-controls="reader-pane" title="上下拖动调整文档区域高度，双击恢复"></div>
-    <LibraryDialog :is-library-open="isLibraryOpen" ref="libraryDialog" @open="emit('open-stored', $event)"/>
+    <LibraryDialog :is-library-open="isLibraryOpen" :dragging-files="dragging" ref="libraryDialog" @open="emit('open-stored', $event)"/>
   </section>
 </template>
+
+<style scoped>
+.import-zone { pointer-events: auto; padding: 24px 40px; border: 2px dashed var(--accent); border-radius: 14px; background: white; }
+.import-zone.targeted { color: white; background: var(--accent); }
+</style>

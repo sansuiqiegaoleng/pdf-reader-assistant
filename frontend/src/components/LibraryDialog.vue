@@ -5,7 +5,7 @@ import { loadLibrary, organizeLibrary, pdfFingerprint, saveLibraryDocument } fro
 
 import LibraryPreview from "./LibraryPreview.vue";
 
-const props = defineProps({ isLibraryOpen: Function });
+const props = defineProps({ isLibraryOpen: Function, draggingFiles: Boolean });
 const emit = defineEmits(["open"]);
 const dialog = ref(null);
 const fileInput = ref(null);
@@ -65,6 +65,10 @@ function endDrag() {
 }
 
 function dragOverFolder(event, id) {
+  if (event.dataTransfer.types.includes("Files")) {
+    if (!busy.value && !editing.value) dropTarget.value = id;
+    return;
+  }
   if (!dragged.value.length || active.value === id) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = "move";
@@ -90,7 +94,7 @@ function browse(id) {
   error.value = "";
 }
 
-async function show() {
+async function show(files = []) {
   loading?.abort();
   const controller = loading = new AbortController();
   browse("none");
@@ -103,13 +107,20 @@ async function show() {
     names.value = data.names;
     assignments.value = data.assignments;
     ready.value = true;
+    if (files.length && dialog.value.open) await importFiles(files);
   } catch {
     if (!controller.signal.aborted) error.value = "无法读取项目资料，请重新打开。";
   }
 }
 
-function handleDrop(files) {
+function handleDrop(files, folder) {
   if (!dialog.value.open) return false;
+  dropTarget.value = "";
+  if (busy.value || editing.value || !ready.value) {
+    error.value = "本次拖入的文件未导入，请在当前操作完成后重试。";
+    return true;
+  }
+  if (folder && folders.value[folder]) browse(folder);
   void importFiles(files);
   return true;
 }
@@ -224,9 +235,13 @@ async function save(action) {
 
 <template>
   <dialog ref="dialog" class="settings-dialog library-dialog" aria-labelledby="library-title"
+    :class="{ importing: draggingFiles && ready && !busy && !editing }"
     @close="browse('none')" @cancel="busy && $event.preventDefault()">
     <header class="dialog-head">
       <h2 id="library-title">项目资料</h2>
+      <span v-if="draggingFiles && ready && !busy && !editing" class="drop-hint">
+        松开导入「{{ folders[dropTarget || active] }}」
+      </span>
       <button class="tool" :disabled="!ready || busy || !!editing" @click="edit('create')">＋ 新建文件夹</button>
       <button class="button primary" :disabled="!ready || busy || !!editing" @click="fileInput.click()">
         <svg class="icon"><use href="#i-upload"/></svg>导入文件
@@ -264,7 +279,7 @@ async function save(action) {
       <div class="columns" :class="{ previewing: !!preview }" :inert="!!editing">
         <nav aria-label="资料文件夹">
           <button v-for="(label, id) in folders" :key="id" class="tool" :aria-pressed="active === id"
-            :class="{ 'drop-target': dropTarget === id }"
+            :data-library-folder="id" :class="{ 'drop-target': dropTarget === id && (draggingFiles || dragged.length) }"
             @dragover="dragOverFolder($event, id)" @dragleave="dropTarget === id && (dropTarget = '')"
             @drop="dropOnFolder($event, id)"
             @click="browse(id)">
@@ -301,6 +316,8 @@ async function save(action) {
 
 <style scoped>
 .library-dialog { width: min(1050px, calc(100% - 28px)); }
+.library-dialog.importing { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.drop-hint { color: var(--accent-strong); font-size: .85rem; max-width: 35%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dialog-head { flex-wrap: wrap; }
 .import-status, [role=alert] { overflow-wrap: anywhere; }
 .import-status { margin: 8px 0 0; }
