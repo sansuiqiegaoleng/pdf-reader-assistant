@@ -1,10 +1,11 @@
 <script setup>
 import { matches, shortcutLabel } from "../shortcuts.mjs";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import ChatNavigation from "./ChatNavigation.vue";
 import AnswerBody from "./AnswerBody.vue";
 
 const props = defineProps({
-  visible: Boolean,
+  resume: { type: Function, required: true },
   thread: Object,
   folders: Object,
   busy: Boolean,
@@ -13,11 +14,27 @@ const props = defineProps({
   status: String,
 });
 const question = defineModel({ type: String, required: true });
-const emit = defineEmits(["submit", "stop", "remove", "jump", "manage", "refresh-folders"]);
+const emit = defineEmits(["enter", "submit", "stop", "remove", "jump", "manage", "refresh-folders"]);
 const locked = computed(() => props.busy || props.thread?.saving || props.thread?.unsaved || props.thread?.revision == null);
+const browsing = ref(false);
+const showHistory = computed(() => !props.thread || browsing.value);
+const navigation = ref(null);
 const scroll = ref(null);
 const textarea = ref(null);
 let resizeObserver;
+
+function toggleHistory() {
+  if (!props.thread) navigation.value?.showAll();
+  else browsing.value = !browsing.value;
+}
+
+function enterChat(entry) {
+  browsing.value = false;
+  emit("enter", entry);
+}
+
+watch(() => props.thread, () => { browsing.value = false; });
+watch(() => props.thread?.draft, draft => { if (draft) browsing.value = false; });
 
 function resizeQuestion() {
   const field = textarea.value;
@@ -26,7 +43,7 @@ function resizeQuestion() {
   field.style.height = field.scrollHeight + "px";
 }
 
-watch([question, () => props.visible], resizeQuestion, { flush: "post" });
+watch([question, showHistory], resizeQuestion, { flush: "post" });
 onMounted(() => {
   const field = textarea.value;
   let previousWidth = 0;
@@ -77,14 +94,23 @@ defineExpose({ focus, scrollDown });
 <template>
   <section id="qa-panel" class="side-panel" aria-labelledby="chat-heading">
     <header class="chat-header">
-      <div class="chat-title">
-        <span class="chat-icon"><svg class="icon"><use href="#i-spark"/></svg></span>
-        <h2 id="chat-heading">知·agent</h2>
-      </div>
+      <h2 id="chat-heading">
+        <button id="agent-navigation" :aria-expanded="showHistory" :aria-controls="showHistory ? 'chat-history' : undefined"
+          :title="browsing ? '返回当前对话' : '全部对话'" @click="toggleHistory">
+          <span class="chat-icon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path v-if="browsing" d="M20 12H4m7-7-7 7 7 7"/>
+              <path v-else d="M3 5h18M3 12h18M3 19h12"/>
+            </svg>
+          </span>知·agent
+        </button>
+      </h2>
       <span class="model"><span class="model-dot"></span>DeepSeek Flash</span>
     </header>
 
-    <div v-if="thread" class="chat-controls">
+    <ChatNavigation v-if="showHistory" ref="navigation" :current="thread?.chatId" :resume="resume"
+      @enter="enterChat" @back="browsing = false"/>
+    <div v-if="thread" v-show="!showHistory" class="chat-controls">
       <strong class="selection-document" :title="thread.documentName">{{ thread.documentName }}</strong>
       <div class="chat-actions">
         <label>知识库
@@ -113,13 +139,8 @@ defineExpose({ focus, scrollDown });
         </div>
       </details>
     </div>
-    <div id="chat-scroll" ref="scroll" class="chat-scroll" tabindex="0" aria-label="对话记录">
-      <div id="empty-chat" v-if="!thread" class="empty-chat">
-        <span class="empty-chat-icon"><svg class="icon"><use href="#i-select"/></svg></span>
-        <h3>打开文件，开始问答</h3>
-        <p>打开资料开始提问，或从顶部的「知·agent」选择已有对话。</p>
-      </div>
-      <div id="conversation" v-else class="conversation">
+    <div v-show="!showHistory" id="chat-scroll" ref="scroll" class="chat-scroll" tabindex="0" aria-label="对话记录">
+      <div v-if="thread" id="conversation" class="conversation">
         <p v-if="!messages.length && !error" class="composer-note">
           {{ thread.saving ? "正在加载对话…" : "直接提问或框选内容。发送时，相关资料片段和选区会交给 DeepSeek。" }}
         </p>
@@ -146,7 +167,7 @@ defineExpose({ focus, scrollDown });
       </div>
     </div>
 
-    <div class="chat-footer">
+    <div v-show="!showHistory" class="chat-footer">
       <form id="chat-form" class="composer" @submit.prevent="emit('submit')">
         <div v-if="thread?.draft" id="draft-selection" class="draft-selection">
           <img v-if="thread.draft.image" id="draft-image" :src="thread.draft.image" alt="">

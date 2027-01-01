@@ -5,7 +5,6 @@ import AppIcons from "./components/AppIcons.vue";
 import PdfDocumentColumns from "./components/PdfDocumentColumns.vue";
 import PdfReaderPane from "./components/PdfReaderPane.vue";
 import PdfWorkspace from "./components/PdfWorkspace.vue";
-import ChatNavigation from "./components/ChatNavigation.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import { isSupportedFile } from "./pdf/formats.mjs";
@@ -13,7 +12,7 @@ import { initializeLayout } from "./layout.mjs";
 import { useReaderChat } from "./useReaderChat.mjs";
 import { readAnswer } from "./read-answer.mjs";
 
-const view = ref("reader");
+const view = ref("chat");
 const chat = ref(null);
 const settings = ref(null);
 const translation = ref(null);
@@ -181,8 +180,9 @@ async function closeDocument(item) {
     }
   }
   if (!documents.value.length) {
-    selectView("reader");
-    void nextTick(() => document.getElementById("open-library")?.focus());
+    readerExpanded.value = false;
+    selectView("chat");
+    void nextTick(() => document.getElementById("agent-navigation")?.focus());
   }
 }
 
@@ -254,7 +254,6 @@ onUnmounted(() => {
       <span class="brand-mark"><svg class="icon"><use href="#i-book"/></svg></span>
       <h1>PDF 阅读助手</h1>
     </div>
-    <ChatNavigation :current="thread?.chatId" :resume="resumeChat" @enter="enterChat"/>
     <button id="settings-button" class="button settings-button" aria-label="设置" :title="hasKey ? '设置 · 已配置 DeepSeek API' : '设置 · 尚未配置 DeepSeek API'" @click="openSettings()">
       <svg class="icon"><use href="#i-settings"/></svg><span>设置</span>
       <span id="key-status" class="key-status" :data-ready="hasKey" :aria-label="hasKey ? '已设置密钥' : '尚未配置'"></span>
@@ -284,7 +283,7 @@ onUnmounted(() => {
     <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文档和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
 
     <aside id="interaction-pane" class="chat" aria-label="阅读侧栏">
-      <ChatPanel ref="chat" v-model="question" :visible="true"
+      <ChatPanel ref="chat" v-model="question" :resume="resumeChat" @enter="enterChat"
         :thread="thread" :folders="folders" @manage="manage" @refresh-folders="refreshFolders" :busy="busy" :messages="messages" :error="error" :status="status"
         @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection"/>
       <div id="interaction-height-grip" class="layout-grip height-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整互动栏高度" aria-controls="interaction-pane" title="上下拖动调整互动栏高度，双击恢复"></div>
