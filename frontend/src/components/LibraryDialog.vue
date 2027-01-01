@@ -10,6 +10,7 @@ const emit = defineEmits(["open"]);
 const dialog = ref(null);
 const fileInput = ref(null);
 const dropInput = ref(null);
+let pendingDrop;
 const importStatus = ref("");
 const nameInput = ref(null);
 const documents = ref([]);
@@ -128,11 +129,9 @@ function dragOverFiles(event) {
 function dropFiles(event) {
   const transfer = event.dataTransfer;
   if (!transfer.types.includes("Files") && !transfer.files.length) return;
-  // Leave the native multiple input's drop action intact. Its change event
-  // supplies the FileList after the browser has resolved the OS selection.
-  if (event.target === dropInput.value) return;
-  event.preventDefault();
-  const folder = event.target.closest("[data-library-folder]")?.dataset.libraryFolder;
+  const native = event.target === dropInput.value;
+  if (!native) event.preventDefault();
+  const folder = event.target.closest("[data-library-folder]")?.dataset.libraryFolder ?? active.value;
   dropTarget.value = "";
   if (!canDrop.value) {
     error.value = "本次拖入的文件未导入，请在当前操作完成后重试。";
@@ -142,19 +141,30 @@ function dropFiles(event) {
   // providers expose an entry even when getAsFile() returns null.
   const files = Array.from(transfer.files);
   const items = Array.from(transfer.items).filter(item => item.kind === "file");
-  const count = Math.max(files.length, items.length);
   incomingCount.value = 0;
-  if (!count) {
-    error.value = "无法读取拖入的文件，请选择本地文件或使用“导入文件”。";
+  if (pendingDrop) finishDrop();
+  pendingDrop = { batch: captureFiles(files, items), folder };
+  if (!native) {
+    finishDrop();
     return;
   }
+  // Native change may provide more files, but some drops never fire it.
+  pendingDrop.timer = setTimeout(finishDrop, 100);
+}
+
+function captureFiles(files, items = []) {
   // Start reading small batches together while the source is still available.
   // Large files stay disk-backed to bound memory use.
   let remaining = 64 * 1024 * 1024;
-  const batch = Array.from({ length: count }, (_, index) => {
+  return Array.from({ length: Math.max(files.length, items.length) }, (_, index) => {
     const item = items[index];
     const file = files.length >= items.length ? files[index] : item?.getAsFile();
-    const entry = item?.webkitGetAsEntry?.();
+    let entry;
+    try {
+      entry = item?.webkitGetAsEntry?.();
+    } catch {
+      // A file can be readable even if its filesystem entry is unavailable.
+    }
     if (file?.size && file.size <= remaining && isSupportedFile(file)) {
       remaining -= file.size;
       const snapshot = file.arrayBuffer().then(bytes => new File([bytes], file.name, {
@@ -164,7 +174,24 @@ function dropFiles(event) {
     }
     return { file, entry };
   });
-  void importFiles(batch, folder ?? active.value);
+}
+
+function finishDrop() {
+  const nativeFiles = Array.from(dropInput.value?.files ?? []);
+  if (dropInput.value) dropInput.value.value = "";
+  if (!pendingDrop) return;
+  const { batch, folder, timer } = pendingDrop;
+  clearTimeout(timer);
+  pendingDrop = undefined;
+  // Prefer the captured bytes. Only use native files for missing entries or
+  // when the native picker received a larger selection than the drop event.
+  const files = nativeFiles.length > batch.length ? captureFiles(nativeFiles) : batch.map((source, index) =>
+    source.file || !nativeFiles[index] ? source : nativeFiles[index]);
+  if (!files.length) {
+    error.value = "浏览器未提供文件，请在资源管理器中复制文件，再按 Ctrl+V 粘贴。";
+    return;
+  }
+  void importFiles(files, folder);
 }
 
 async function readImport({ file, entry, snapshot }) {
@@ -246,7 +273,10 @@ async function importFiles(files, folder = active.value) {
 }
 
 defineExpose({ show });
-onUnmounted(() => loading?.abort());
+onUnmounted(() => {
+  loading?.abort();
+  clearTimeout(pendingDrop?.timer);
+});
 
 async function edit(action) {
   importStatus.value = "";
@@ -383,7 +413,7 @@ async function save(action) {
           <strong>松开导入{{ incomingCount > 1 ? " " + incomingCount + " 份" : "所选" }}文件</strong>
           <span>目标文件夹 · {{ folders[dropTarget || active] }}</span>
           <input ref="dropInput" data-native-drop type="file" multiple tabindex="-1"
-            aria-label="拖入多份资料" @change="chooseFiles">
+            aria-label="拖入多份资料" @change="finishDrop">
         </div>
       </div>
     </fieldset>
