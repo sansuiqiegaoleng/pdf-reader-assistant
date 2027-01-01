@@ -9,8 +9,6 @@ const props = defineProps({ isLibraryOpen: Function, draggingFiles: Boolean });
 const emit = defineEmits(["open"]);
 const dialog = ref(null);
 const fileInput = ref(null);
-const dropInput = ref(null);
-let pendingDrop;
 const importStatus = ref("");
 const nameInput = ref(null);
 const documents = ref([]);
@@ -115,41 +113,31 @@ async function show(files = []) {
   }
 }
 
-function dragOverFiles(event) {
-  const transfer = event.dataTransfer;
-  if (!transfer.types.includes("Files")) return;
-  if (event.target !== dropInput.value) {
-    event.preventDefault();
-    transfer.dropEffect = "copy";
-  }
+function dragOverFiles(transfer, folder) {
+  if (!dialog.value.open) return;
   incomingCount.value = Array.from(transfer.items).filter(item => item.kind === "file").length;
-  dropTarget.value = event.target.closest("[data-library-folder]")?.dataset.libraryFolder ?? "";
+  dropTarget.value = folder ?? "";
 }
 
-function dropFiles(event) {
-  const transfer = event.dataTransfer;
-  if (!transfer.types.includes("Files") && !transfer.files.length) return;
-  const native = event.target === dropInput.value;
-  if (!native) event.preventDefault();
-  const folder = event.target.closest("[data-library-folder]")?.dataset.libraryFolder ?? active.value;
+function dropFiles(transfer, folder = active.value) {
+  if (!dialog.value.open) return false;
   dropTarget.value = "";
+  incomingCount.value = 0;
   if (!canDrop.value) {
     error.value = "本次拖入的文件未导入，请在当前操作完成后重试。";
-    return;
+    return true;
   }
-  // Snapshot both browser views before the drop event ends. Some Windows
-  // providers expose an entry even when getAsFile() returns null.
-  const files = Array.from(transfer.files);
-  const items = Array.from(transfer.items).filter(item => item.kind === "file");
-  incomingCount.value = 0;
-  if (pendingDrop) finishDrop();
-  pendingDrop = { batch: captureFiles(files, items), folder };
-  if (!native) {
-    finishDrop();
-    return;
+  // Read both lists synchronously while the browser still grants access.
+  try {
+    const files = Array.from(transfer.files);
+    const items = Array.from(transfer.items).filter(item => item.kind === "file");
+    const batch = captureFiles(files, items);
+    if (batch.length) void importFiles(batch, folder);
+    else error.value = "浏览器未提供文件，请在资源管理器中复制文件，再按 Ctrl+V 粘贴。";
+  } catch {
+    error.value = "读取拖入的文件失败，请使用“导入文件”选择本地文件。";
   }
-  // Native change may provide more files, but some drops never fire it.
-  pendingDrop.timer = setTimeout(finishDrop, 100);
+  return true;
 }
 
 function captureFiles(files, items = []) {
@@ -174,24 +162,6 @@ function captureFiles(files, items = []) {
     }
     return { file, entry };
   });
-}
-
-function finishDrop() {
-  const nativeFiles = Array.from(dropInput.value?.files ?? []);
-  if (dropInput.value) dropInput.value.value = "";
-  if (!pendingDrop) return;
-  const { batch, folder, timer } = pendingDrop;
-  clearTimeout(timer);
-  pendingDrop = undefined;
-  // Prefer the captured bytes. Only use native files for missing entries or
-  // when the native picker received a larger selection than the drop event.
-  const files = nativeFiles.length > batch.length ? captureFiles(nativeFiles) : batch.map((source, index) =>
-    source.file || !nativeFiles[index] ? source : nativeFiles[index]);
-  if (!files.length) {
-    error.value = "浏览器未提供文件，请在资源管理器中复制文件，再按 Ctrl+V 粘贴。";
-    return;
-  }
-  void importFiles(files, folder);
 }
 
 async function readImport({ file, entry, snapshot }) {
@@ -272,11 +242,8 @@ async function importFiles(files, folder = active.value) {
   }
 }
 
-defineExpose({ show });
-onUnmounted(() => {
-  loading?.abort();
-  clearTimeout(pendingDrop?.timer);
-});
+defineExpose({ show, dragOverFiles, dropFiles });
+onUnmounted(() => loading?.abort());
 
 async function edit(action) {
   importStatus.value = "";
@@ -336,7 +303,6 @@ async function save(action) {
 <template>
   <dialog ref="dialog" class="settings-dialog library-dialog" aria-labelledby="library-title"
     @paste="pasteFiles"
-    @dragenter.capture="dragOverFiles" @dragover.capture="dragOverFiles" @drop.capture="dropFiles"
     :class="{ importing: draggingFiles && canDrop }"
     @close="browse('none')" @cancel="busy && $event.preventDefault()">
     <header class="dialog-head">
@@ -412,8 +378,6 @@ async function save(action) {
           <svg class="icon"><use href="#i-upload"/></svg>
           <strong>松开导入{{ incomingCount > 1 ? " " + incomingCount + " 份" : "所选" }}文件</strong>
           <span>目标文件夹 · {{ folders[dropTarget || active] }}</span>
-          <input ref="dropInput" data-native-drop type="file" multiple tabindex="-1"
-            aria-label="拖入多份资料" @change="finishDrop">
         </div>
       </div>
     </fieldset>
@@ -431,8 +395,6 @@ async function save(action) {
   color: var(--accent-strong); font-size: .95rem; overflow-wrap: anywhere; text-align: center;
 }
 .drop-hint .icon { width: 32px; height: 32px; }
-.drop-hint input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: auto; }
-.drop-hint input:disabled { pointer-events: none; }
 .dialog-head { flex-wrap: wrap; }
 .import-status, [role=alert] { overflow-wrap: anywhere; }
 .import-status { margin: 8px 0 0; }

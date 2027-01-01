@@ -11,39 +11,42 @@ const overLibrary = ref(false);
 const events = new AbortController();
 
 onMounted(() => {
-  const { signal } = events;
+  const options = { signal: events.signal, capture: true };
   let fileDrags = 0;
-  const includesFiles = (event) => event.dataTransfer.types.includes("Files");
+  const includesFiles = event => event.dataTransfer?.types.includes("Files");
   const targetsLibrary = event => !!event.target.closest?.("[data-import-files]");
-  window.addEventListener("dragenter", (event) => {
+  const targetFolder = event => event.target.closest?.("[data-library-folder]")?.dataset.libraryFolder;
+
+  // Accept OS drops before a nested button, preview or other handler can consume them.
+  // Internal document moves carry a custom type and stay with the folder buttons.
+  function acceptFiles(event) {
     if (!includesFiles(event)) return;
-    if (!event.target.hasAttribute?.("data-native-drop")) event.preventDefault();
-    fileDrags++;
-    dragging.value = true;
-  }, { signal });
-  window.addEventListener("dragover", (event) => {
-    if (!includesFiles(event) || event.target.hasAttribute?.("data-native-drop")) return;
     event.preventDefault();
+    if (event.type === "dragenter") fileDrags++;
+    dragging.value = true;
     event.dataTransfer.dropEffect = "copy";
     overLibrary.value = targetsLibrary(event);
-  }, { signal });
+    libraryDialog.value.dragOverFiles(event.dataTransfer, targetFolder(event));
+  }
+  window.addEventListener("dragenter", acceptFiles, options);
+  window.addEventListener("dragover", acceptFiles, options);
   window.addEventListener("dragleave", () => {
     fileDrags = Math.max(0, fileDrags - 1);
     dragging.value = fileDrags > 0;
     if (!dragging.value) overLibrary.value = false;
-  }, { signal });
-  window.addEventListener("drop", (event) => {
-    if (!includesFiles(event)) return;
+  }, options);
+  window.addEventListener("drop", event => {
+    if (!event.dataTransfer || (!includesFiles(event) && !event.dataTransfer.files.length && !dragging.value)) return;
+    event.preventDefault();
     fileDrags = 0;
     dragging.value = false;
     overLibrary.value = false;
-    if (event.defaultPrevented || event.target.hasAttribute?.("data-native-drop")) return;
-    event.preventDefault();
+    if (libraryDialog.value.dropFiles(event.dataTransfer, targetFolder(event))) return;
     const files = Array.from(event.dataTransfer.files);
     if (!files.length) return;
     if (targetsLibrary(event)) void libraryDialog.value.show(files);
     else emit("open", files);
-  }, { signal });
+  }, options);
 });
 
 onUnmounted(() => events.abort());
