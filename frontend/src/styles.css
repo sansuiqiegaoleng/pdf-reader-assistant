@@ -232,6 +232,26 @@ body[data-resizing="pdf"] * { cursor: nwse-resize !important; }
 .textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
 .textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
 .textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.native-content { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.native-document {
+  width: 800px; min-height: 240px; padding: 44px 54px; display: flow-root;
+  transform-origin: 0 0; background: white; color: #242231; font-size: 17px;
+  line-height: 1.75; overflow-wrap: anywhere;
+}
+.selection-layer[data-mode="browse"] .native-document { pointer-events: auto; user-select: text; cursor: text; }
+.native-document :is(ul, ol) { padding-inline-start: 1.6em; }
+.native-document pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.native-document ruby { ruby-position: over; }
+.native-document rt { font-size: .5em; font-weight: 400; }
+.native-document strong:lang(ja) { font-size: 1.2em; line-height: 1.8; }
+.native-document small { font-size: .8em; color: #717581; }
+.native-document code { font-family: Consolas, monospace; background: #f4f2f8; }
+.native-document blockquote { margin-inline: 0; padding-left: 1em; border-left: 4px solid #b5a1eb; }
+.native-document table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.native-document :is(td, th) { border: 1px solid #cbc6d6; padding: .35em .5em; }
+.native-document img { max-width: 100%; height: auto; }
+.native-image { padding: 0; min-height: 0; }
+.native-image img { width: 100%; display: block; }
 .selection-box { position: absolute; border: 1.5px solid #7247e4; background: #8750ef27; pointer-events: none; }
 .selection-box i { width: 7px; height: 7px; }
 .reader-notice { position: sticky; z-index: 3; bottom: 15px; width: max-content; max-width: calc(100% - 30px); margin: 12px auto; background: #fff; color: #584b70; border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 5px 20px #4b39621f; padding: 9px 14px; font-size: .875rem; }

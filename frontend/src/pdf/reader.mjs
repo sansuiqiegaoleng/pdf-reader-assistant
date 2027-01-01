@@ -1,3 +1,4 @@
+import { isPdfFile } from "./formats.mjs";
 import { keyCombo, regionHeld, shortcuts } from "../shortcuts.mjs";
 import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
 import { inkAnnotation, InkPreview, inkSample, maxInkPoints } from "./annotation-ink.mjs";
@@ -8,10 +9,6 @@ const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
 const minZoom = .05;
 const maxZoom = 4;
 const zoomLevels = [minZoom, .1, .15, .25, .4, .55, .7, .85, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, maxZoom];
-
-export function isPdfFile(file) {
-  return /\.pdf$/i.test(file.name) || file.type === "application/pdf";
-}
 
 export class PdfReader {
   constructor({ root, isActive, onSelection, onCancelSelection, onOpen, onAnnotation, undoAnnotation, startAnnotation, stopAnnotation, onPage, onTextSelection, eraseInk, inkStyle }) {
@@ -168,6 +165,10 @@ export class PdfReader {
     const direction = shortcuts.value.previous.includes(key) ? -1 : shortcuts.value.next.includes(key) ? 1 : 0;
     if (!direction) return;
     event.preventDefault();
+    if (this.pdf?.element) {
+      this.surface.scrollBy(0, direction * this.surface.clientHeight * .85);
+      return;
+    }
     const next = this.pageNumber + direction;
     if (next >= 1 && next <= this.pdf.numPages) void this.goTo(next);
   }
@@ -183,9 +184,18 @@ export class PdfReader {
   async open(file, storedId) {
     const sequence = ++this.openSequence;
     if (this.pendingTask) void this.pendingTask.destroy().catch(() => {});
-    this.notice("正在打开 PDF…");
+    const native = !isPdfFile(file);
+    this.notice("正在打开文档…");
     let task;
     try {
+      if (native) {
+        const { openNative } = await import("./native.mjs");
+        const document = await openNative(file);
+        if (sequence !== this.openSequence) return document.destroy();
+        this.showDocument(file, document, null, storedId);
+        await this.render();
+        return;
+      }
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (sequence !== this.openSequence) return;
       const fingerprint = crypto.subtle.digest("SHA-256", bytes)
@@ -225,18 +235,24 @@ export class PdfReader {
       if (sequence !== this.openSequence) return;
       this.pendingTask = undefined;
 
-      this.pdf = pdf;
-      this.element("reader-tools").hidden = false;
-      this.element("page-stage").hidden = false;
-      this.onOpen(file, pdf, fingerprint, storedId);
-      this.notice("");
+      this.showDocument(file, pdf, fingerprint, storedId);
       await this.render();
     } catch {
       if (task && task !== this.pdf?.loadingTask) void task.destroy().catch(() => {});
-      if (sequence === this.openSequence) this.notice("无法打开这份 PDF。请检查文件是否完好。");
+      if (sequence === this.openSequence) this.notice(native
+        ? "无法打开文件。请检查格式、内容或密码保护。"
+        : "无法打开这份 PDF。请检查文件是否完好。");
     } finally {
       if (this.pendingTask === task) this.pendingTask = undefined;
     }
+  }
+
+  showDocument(file, pdf, fingerprint, storedId) {
+    this.pdf = pdf;
+    this.element("reader-tools").hidden = false;
+    this.element("page-stage").hidden = false;
+    this.onOpen(file, pdf, fingerprint, storedId);
+    this.notice("");
   }
 
   destroy(pendingNotes) {
@@ -432,6 +448,10 @@ export class PdfReader {
     this.element("next-page").disabled = number === pdf.numPages;
     let task;
     try {
+      if (pdf.element) {
+        this.renderNative(pdf, surfaceWidth);
+        return;
+      }
       const page = await pdf.getPage(number);
       if (sequence !== this.renderSequence) return;
       const base = page.getViewport({ scale: 1 });
@@ -472,6 +492,29 @@ export class PdfReader {
     } finally {
       if (this.renderTask === task) this.renderTask = undefined;
     }
+  }
+
+  renderNative(document, surfaceWidth) {
+    const { element } = document;
+    this.canvas.style.display = "none";
+    this.textLayer.className = "native-content";
+    this.textLayer.replaceChildren(element);
+    this.frame.hidden = false;
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
+    const stage = getComputedStyle(this.element("page-stage"));
+    const padding = parseFloat(stage.paddingLeft) + parseFloat(stage.paddingRight);
+    this.scale = this.zoom ?? clamp((surfaceWidth - padding - 1) / width, minZoom, maxZoom);
+    this.baseViewport = { width, height };
+    this.frame.style.width = width * this.scale + "px";
+    this.frame.style.height = height * this.scale + "px";
+    element.style.transform = "scale(" + this.scale + ")";
+    this.page = document;
+    this.layer.style.pointerEvents = "";
+    this.updateZoomDisplay(this.scale);
+    this.restoreSelection();
+    this.onPage(1);
+    if (this.mode === "ink") this.prepareInkPreview();
   }
 
   renderTextLayer() {
@@ -550,6 +593,12 @@ export class PdfReader {
   }
 
   prepareInkPreview() {
+    if (this.pdf.element) {
+      const { width, height } = this.layer.getBoundingClientRect();
+      const ratio = Math.min(2, 4096 / Math.max(width, height), Math.sqrt(8000000 / (width * height)));
+      this.canvas.width = Math.max(1, Math.round(width * ratio));
+      this.canvas.height = Math.max(1, Math.round(height * ratio));
+    }
     for (const canvas of [this.inkPreview, this.inkSegment]) {
       if (canvas.width !== this.canvas.width) canvas.width = this.canvas.width;
       if (canvas.height !== this.canvas.height) canvas.height = this.canvas.height;
@@ -760,6 +809,7 @@ export class PdfReader {
   }
 
   async capture(page, rectangle) {
+    if (page.capture) return page.capture(rectangle);
     const base = page.getViewport({ scale: 1 });
     const longest = Math.max(base.width * rectangle.width, base.height * rectangle.height);
     const viewport = page.getViewport({ scale: Math.min(4, 2000 / longest) });

@@ -16,6 +16,7 @@ const emit = defineEmits([
   "selection", "cancel-selection", "text-selection", "configure-translation", "retry-translation",
 ]);
 const root = ref(null);
+const continuous = ref(false);
 const sidebar = ref(null);
 const floating = ref(null);
 const frameId = useId();
@@ -48,7 +49,7 @@ async function openDocument() {
     const source = await librarySource(entry, sourceRequest.signal);
     if (!sourceRequest.signal.aborted) await reader.open(source, entry.id);
   } catch {
-    if (!sourceRequest.signal.aborted) reader.notice("无法读取这份 PDF，请从资料重新打开。");
+    if (!sourceRequest.signal.aborted) reader.notice("无法读取这份文档，请从资料重新打开。");
   }
 }
 
@@ -77,6 +78,7 @@ onMounted(() => {
     stopAnnotation: () => notes.exitMode(),
     onPage: () => notes.paintPage(),
     onOpen: (file, pdf, fingerprint, storedId) => {
+      continuous.value = Boolean(pdf.element);
       emit("loaded", pdf.numPages);
       notes.open(file, pdf, fingerprint, storedId);
     },
@@ -109,7 +111,7 @@ onBeforeUnmount(() => {
       <button type="button" class="document-title" :aria-pressed="active" :title="document.name" @click="emit('activate')">
         <span>{{ document.name }}</span>
       </button>
-      <small v-if="document.pageCount" class="document-detail">共 {{ document.pageCount }} 页</small>
+      <small v-if="document.pageCount && !continuous" class="document-detail">共 {{ document.pageCount }} 页</small>
       <output :hidden="!document.pageCount" data-part="reader-mode" class="reader-mode" aria-label="当前模式" data-mode="browse">浏览</output>
       <button v-show="document.pageCount" data-part="ink-mode" type="button" class="tool document-ink-mode"
         aria-pressed="false" :aria-keyshortcuts="shortcuts.ink.join(' ')" :title="['手写批注', shortcutLabel('ink')].join(' ')" disabled @click="reader.mode === 'ink' ? notes.exitMode() : notes.activate('ink')">
@@ -153,7 +155,7 @@ onBeforeUnmount(() => {
           <div data-part="page-stage" class="page-stage" hidden>
             <div class="page-sheet">
               <div :id="frameId" data-part="page-frame" class="page-frame" hidden>
-                <canvas data-part="page-canvas" aria-label="PDF 页面"></canvas>
+                <canvas data-part="page-canvas" aria-label="文档页面"></canvas>
                 <div data-part="selection-layer" class="selection-layer" data-mode="browse">
                   <div data-part="pdf-text-layer" class="textLayer"></div>
                   <div data-part="selection-box" class="selection-box" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -163,8 +165,8 @@ onBeforeUnmount(() => {
                 <canvas data-part="ink-segment" class="ink-preview" width="1" height="1" aria-hidden="true" hidden></canvas>
                 <textarea data-part="inline-text-editor" class="inline-text-editor" aria-label="页面文字批注" placeholder="输入文字" rows="1" maxlength="600" spellcheck="false" hidden></textarea>
               </div>
-              <div data-part="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="PDF 页面缩放" :aria-controls="frameId"
-                title="拖动缩放 PDF，双击适应宽度"></div>
+              <div data-part="page-resize" class="page-resize" role="slider" tabindex="0" aria-label="文档页面缩放" :aria-controls="frameId"
+                title="拖动缩放文档，双击适应宽度"></div>
             </div>
           </div>
           <div data-part="reader-notice" class="reader-notice" role="status" hidden></div>
@@ -193,11 +195,11 @@ onBeforeUnmount(() => {
             <details class="reader-help">
               <summary class="tool icon-only" title="隐私说明" aria-label="隐私说明"><svg class="icon"><use href="#i-lock"/></svg></summary>
               <div class="reader-help-panel">
-                <p>PDF 保留在本机，提交的框选问答和选中的外文会发送至 DeepSeek。</p>
+                <p>文档保留在本机，提交的框选问答和选中的外文会发送至 DeepSeek。</p>
               </div>
             </details>
           </div>
-          <nav data-part="reader-pagination" class="reader-pagination" aria-label="PDF 翻页">
+          <nav v-show="!continuous" data-part="reader-pagination" class="reader-pagination" aria-label="文档翻页">
             <form data-part="page-form" class="tool-group page-group">
               <button type="button" data-part="prev-page" class="tool icon-only" aria-label="上一页" :aria-keyshortcuts="shortcuts.previous.join(' ')" :title="['上一页', shortcutLabel('previous')].join(' ')"><svg class="icon"><use href="#i-left"/></svg></button>
               <input data-part="page-number" aria-label="当前页，回车跳转" type="number" min="1" value="1"><span class="page-total">/ <span data-part="page-total">1</span></span>

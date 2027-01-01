@@ -313,7 +313,7 @@ export class PdfNotes {
       if (current.pending.length) await this.flushEdits(current);
       else await this.refreshCopy(current, document);
     } catch {
-      current.storageError = "PDF 未能保存到项目资料，请重试。";
+      current.storageError = "文档未能保存到项目资料，请重试。";
       if (this.current === current) this.reader.notice(current.storageError, 5000);
       this.update(current);
     }
@@ -512,7 +512,7 @@ export class PdfNotes {
         if (current.undo.length > 100) current.undo.shift();
       }
       this.applyDocument(current, result.document);
-      if ((edit.after ?? result.before)?.kind === "ink") {
+      if (!current.pdf.element && (edit.after ?? result.before)?.kind === "ink") {
         this.deferInkCopy(current);
       } else {
         this.cancelCopyTimer(current);
@@ -525,7 +525,7 @@ export class PdfNotes {
   }
 
   async refreshCopy(current, document) {
-    if (document.pdfRevision === document.revision) return;
+    if (current.pdf.element || document.pdfRevision === document.revision) return;
     this.pendingCopies.add(current);
     current.copyError = "";
     current.copying = true;
@@ -905,13 +905,14 @@ export class PdfNotes {
 
     this.element("undo-note").disabled = !current.undo.length || Boolean(current.pending.length);
     this.element("ink-mode").disabled = !current.ready;
+    this.element("export-notes").hidden = Boolean(current.pdf.element);
     this.element("export-notes").disabled = !current.items.size || Boolean(current.exporting);
     this.element("notes-empty").hidden = Boolean(items.length);
     this.onCount(items.length);
     const status = current.ready
-      ? "已保存到资料/" + current.document.copyName : "正在保存 PDF 到项目资料…";
+      ? "已保存到资料/" + current.document.copyName : "正在保存文档到项目资料…";
     this.element("notes-status").textContent = current.storageError || current.copyError || (current.copying || current.pending.length || current.copyTimer !== undefined
-      ? "正在保存批注并更新 PDF…" : current.exportStatus || status);
+      ? "正在保存批注…" : current.exportStatus || status);
     this.element("retry-notes-save").hidden = !current.storageError && !(current.copyError && current.retryCopy);
 
     this.element("notes-list").replaceChildren(...items.map((item) => {
@@ -944,7 +945,7 @@ export class PdfNotes {
   async exportPdf() {
     this.finishInline(true);
     const current = this.current;
-    if (!current || current.exporting) return;
+    if (!current || current.pdf.element || current.exporting) return;
     await current.operations;
     if (this.current !== current || !current.items.size || current.exporting) return;
     current.exporting = true;

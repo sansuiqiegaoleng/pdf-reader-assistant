@@ -1,3 +1,5 @@
+import { isPdfFile } from "./formats.mjs";
+
 const base = "/api/library";
 const path = (id) => base + "/" + encodeURIComponent(id);
 
@@ -20,12 +22,13 @@ export function libraryDocument(id) {
 
 export async function librarySource(entry, signal) {
   const response = await checked(await fetch(path(entry.id) + "/source", { signal }));
-  return new File([await response.blob()], entry.name, { type: "application/pdf" });
+  return new File([await response.blob()], entry.name);
 }
 
 export function saveLibraryDocument(file, annotations) {
   const data = new FormData();
-  data.append("file", file);
+  const name = isPdfFile(file) && !/\.pdf$/i.test(file.name) ? file.name + ".pdf" : file.name;
+  data.append("file", file, name);
   if (annotations.length) {
     data.append("annotations", new Blob([JSON.stringify(annotations)], { type: "application/json" }));
   }

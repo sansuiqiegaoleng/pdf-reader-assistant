@@ -86,7 +86,7 @@ defineExpose({ focus, scrollDown });
       <div id="empty-chat" v-if="!thread" class="empty-chat">
         <span class="empty-chat-icon"><svg class="icon"><use href="#i-select"/></svg></span>
         <h3>框选一处，开始解读</h3>
-        <p>在 PDF 页面上拖出一个矩形，把选区放进输入框。可以补充提示词，再点击发送。</p>
+        <p>在文档页面上拖出一个矩形，把选区放进输入框。可以补充提示词，再点击发送。</p>
       </div>
       <div id="conversation" v-else class="conversation">
         <div v-if="thread.history.length || busy" id="selection-reference" class="reference">
@@ -128,7 +128,7 @@ defineExpose({ focus, scrollDown });
           <label class="sr-only" for="question">输入提示词或追问</label>
           <textarea id="question" ref="textarea" v-model="question" rows="1" maxlength="6000"
             :disabled="busy || !thread?.image"
-            :placeholder="busy ? '正在生成回答…' : !thread?.image ? '框选 PDF 内容后即可输入…' : thread.history.length ? '继续询问这段内容…' : '可补充提示词…'"
+            :placeholder="busy ? '正在生成回答…' : !thread?.image ? '框选文档内容后即可输入…' : thread.history.length ? '继续询问这段内容…' : '可补充提示词…'"
             @keydown="handleQuestionKey"></textarea>
           <button v-if="!busy" id="send-button" type="submit" class="send" aria-label="发送到 DeepSeek" title="发送到 DeepSeek"
             :disabled="!thread?.image || (thread.history.length > 0 && !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>

@@ -7,7 +7,7 @@ import PdfReaderPane from "./components/PdfReaderPane.vue";
 import PdfWorkspace from "./components/PdfWorkspace.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
-import { isPdfFile } from "./pdf/reader.mjs";
+import { isSupportedFile } from "./pdf/formats.mjs";
 import { initializeLayout } from "./layout.mjs";
 import { useReaderChat } from "./useReaderChat.mjs";
 import { readAnswer } from "./read-answer.mjs";
@@ -130,8 +130,8 @@ function openDocuments(sources) {
 }
 
 function openFiles(files) {
-  const accepted = files.filter(isPdfFile);
-  fileNotice.value = accepted.length === files.length ? "" : accepted.length ? "已跳过非 PDF 文件。" : "请选择 PDF 文件。";
+  const accepted = files.filter(isSupportedFile);
+  fileNotice.value = accepted.length === files.length ? "" : accepted.length ? "已跳过不支持的文件。" : "请选择 PDF、Markdown、Word、TXT 或图片文件。";
   if (accepted.length) openDocuments(accepted.map((file) => ({ file })));
 }
 
@@ -268,7 +268,7 @@ onUnmounted(() => {
           @configure-translation="openSettings(true)" @retry-translation="translateSelection(translation.source, true)"/>
       </PdfDocumentColumns>
     </PdfWorkspace>
-    <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整 PDF 和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
+    <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文档和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
 
     <aside id="interaction-pane" class="chat" aria-label="阅读侧栏">
       <div id="sidebar-switcher" class="sidebar-switcher" aria-label="阅读侧栏视图" :hidden="!activeDocument?.pageCount">

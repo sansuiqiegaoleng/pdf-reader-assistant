@@ -135,7 +135,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="viewport" class="reader-documents" :class="{ 'is-resizing': drag }" role="group" aria-label="已打开的 PDF">
+  <div ref="viewport" class="reader-documents" :class="{ 'is-resizing': drag }" role="group" aria-label="已打开的文档">
     <div ref="row" class="reader-document-columns" :style="columnStyle">
       <template v-for="(item, index) in documents" :key="item.id">
         <div v-if="index" class="layout-grip document-width-grip" role="separator" tabindex="0"

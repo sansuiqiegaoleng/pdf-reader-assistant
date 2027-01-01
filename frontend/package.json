@@ -11,8 +11,11 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
+    "cfb": "^1.2.2",
     "dompurify": "3.5.0",
+    "html2canvas-pro": "^2.8.1",
     "katex": "0.19.1",
+    "mammoth": "^1.13.1",
     "marked": "18.4.0",
     "mathjax-full": "3.2.2",
     "pdf-lib": "1.17.1",

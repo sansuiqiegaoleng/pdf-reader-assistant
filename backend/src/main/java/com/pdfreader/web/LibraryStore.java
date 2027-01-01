@@ -19,6 +19,8 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Locale;
+import java.util.Set;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
@@ -26,7 +28,9 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 @Component
 class LibraryStore {
-    private static final long MAX_PDF_BYTES = 256L * 1024 * 1024;
+    private static final long MAX_DOCUMENT_BYTES = 256L * 1024 * 1024;
+    private static final Set<String> FORMATS = Set.of("pdf", "md", "markdown", "txt", "doc", "docx",
+            "png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "ico");
     private final Path root;
     private final Path data;
     private final ObjectMapper json;
@@ -56,7 +60,11 @@ class LibraryStore {
 
     DocumentState register(String originalName, InputStream input, List<Annotation> legacy) throws IOException {
         var digest = sha256();
-        var staged = stage(new DigestInputStream(input, digest));
+        var format = extension(originalName);
+        if (!FORMATS.contains(format)) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        // Keep existing PDF IDs. Identical bytes can have different interpretations as TXT and Markdown.
+        if (!format.equals("pdf")) digest.update((format + "\0").getBytes(StandardCharsets.US_ASCII));
+        var staged = stage(new DigestInputStream(input, digest), format);
         var id = HexFormat.of().formatHex(digest.digest());
         try {
             synchronized (this) {
@@ -73,7 +81,7 @@ class LibraryStore {
                 }
                 var doc = readManifest(manifest);
                 if (!Files.exists(copyPath(doc), NOFOLLOW_LINKS)) {
-                    var originalCopy = stage(Files.newInputStream(source));
+                    var originalCopy = stage(Files.newInputStream(source), format);
                     try {
                         Files.move(originalCopy, copyPath(doc), ATOMIC_MOVE, REPLACE_EXISTING);
                         doc = doc.withPdfRevision(doc.annotations().isEmpty() ? doc.revision() : -1);
@@ -121,10 +129,11 @@ class LibraryStore {
     }
 
     DocumentState publish(String id, long revision, InputStream input) throws IOException {
-        var staged = stage(input);
+        var staged = stage(input, "pdf");
         try {
             synchronized (this) {
                 var doc = get(id);
+                if (!doc.copyName().endsWith(".pdf")) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
                 if (doc.revision() != revision) throw new ResponseStatusException(HttpStatus.CONFLICT);
                 Files.move(staged, copyPath(doc), ATOMIC_MOVE, REPLACE_EXISTING);
                 var updated = doc.withPdfRevision(revision);
@@ -136,12 +145,12 @@ class LibraryStore {
         }
     }
 
-    private Path stage(InputStream input) throws IOException {
+    private Path stage(InputStream input, String format) throws IOException {
         Files.createDirectories(data);
-        var path = Files.createTempFile(data, ".pdf-", ".part");
+        var path = Files.createTempFile(data, ".source-", ".part");
         try (input; var output = Files.newOutputStream(path)) {
             var header = input.readNBytes(1024);
-            if (!new String(header, StandardCharsets.ISO_8859_1).contains("%PDF-")) {
+            if (header.length == 0 || (format.equals("pdf") && !new String(header, StandardCharsets.ISO_8859_1).contains("%PDF-"))) {
                 throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
             }
             output.write(header);
@@ -149,7 +158,7 @@ class LibraryStore {
             var buffer = new byte[65536];
             for (int count; (count = input.read(buffer)) != -1;) {
                 size += count;
-                if (size > MAX_PDF_BYTES) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+                if (size > MAX_DOCUMENT_BYTES) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
                 output.write(buffer, 0, count);
             }
             return path;
@@ -168,7 +177,7 @@ class LibraryStore {
 
     private Path copyPath(DocumentState doc) throws IOException {
         var path = root.resolve(doc.copyName()).normalize();
-        if (!root.equals(path.getParent()) || !doc.copyName().endsWith(".pdf")) {
+        if (!root.equals(path.getParent()) || !FORMATS.contains(extension(doc.copyName()))) {
             throw new IOException("Invalid library file name");
         }
         return path;
@@ -197,19 +206,25 @@ class LibraryStore {
     private String availableName(String name, String id) throws IOException {
         var reserved = list().stream().map(DocumentSummary::copyName).toList();
         String candidate = name;
-        String base = name.substring(0, name.length() - 4);
+        String base = name.substring(0, name.lastIndexOf('.'));
+        String ending = name.substring(base.length());
         for (int suffix = 1; reserved.contains(candidate) || Files.exists(root.resolve(candidate), NOFOLLOW_LINKS); suffix++) {
-            candidate = base + " (" + id.substring(0, 8) + (suffix == 1 ? "" : "-" + suffix) + ").pdf";
+            candidate = base + " (" + id.substring(0, 8) + (suffix == 1 ? "" : "-" + suffix) + ")" + ending;
         }
         return candidate;
     }
 
+    private static String extension(String name) {
+        if (name == null || !name.contains(".")) return "";
+        return name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+    }
+
     private static String safeName(String name) {
-        String base = Objects.requireNonNullElse(name, "").replaceFirst("(?i)\\.pdf$", "")
+        String base = name.substring(0, name.lastIndexOf('.'))
                 .replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]", "_").strip().replaceAll("^[. ]+|[. ]+$", "");
         var shortName = new StringBuilder();
         base.codePoints().limit(65).forEach(shortName::appendCodePoint);
-        return (shortName.isEmpty() ? "PDF 文档" : shortName.toString()) + ".pdf";
+        return (shortName.isEmpty() ? "文档" : shortName.toString()) + "." + extension(name);
     }
 
     private static ResponseStatusException missing() {
