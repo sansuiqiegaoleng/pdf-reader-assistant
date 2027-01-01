@@ -206,6 +206,30 @@ class LibraryStore {
         return Files.isRegularFile(copyPath(doc), NOFOLLOW_LINKS) ? doc : doc.withPdfRevision(-1);
     }
 
+    record ChatEntry(DocumentSummary document, long revision, String id, String title, int count,
+                     boolean archived, long updated) {}
+
+    synchronized List<ChatEntry> conversations() throws IOException {
+        var entries = new ArrayList<ChatEntry>();
+        for (var doc : list()) {
+            var path = documentPath(doc.id()).resolve("chat.json");
+            if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) continue;
+            var chat = chat(doc.id());
+            var updated = Files.getLastModifiedTime(path).toMillis();
+            var active = chat.active();
+            if (!active.turns().isEmpty()) {
+                entries.add(new ChatEntry(doc, chat.revision(), active.id(), active.turns().getFirst().question(),
+                        active.turns().size(), false, updated));
+            }
+            for (var saved : chat.archives()) {
+                entries.add(new ChatEntry(doc, chat.revision(), saved.id(), saved.turns().getFirst().question(),
+                        saved.turns().size(), true, updated));
+            }
+        }
+        entries.sort(Comparator.comparingLong(ChatEntry::updated).reversed());
+        return entries;
+    }
+
     synchronized Chat chat(String id) throws IOException {
         var path = documentPath(id).resolve("chat.json");
         if (Files.notExists(path, NOFOLLOW_LINKS)) return Chat.empty();

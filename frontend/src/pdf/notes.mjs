@@ -5,7 +5,6 @@ import { libraryDocument, saveLibraryDocument, saveLibraryAnnotation, saveLibrar
 
 const svgNS = "http://www.w3.org/2000/svg";
 const labels = { highlight: "高亮", note: "便签", text: "文字", ink: "手写" };
-const icons = { highlight: "marker", note: "note", text: "text", ink: "pen" };
 const revisionOf = (item) => item ? String(item.revision ?? item.updated) : null;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const pendingMoveFor = (current, id) => current.pending.find((edit) => edit.id === id && edit.checkRevision && !edit.undoing);
@@ -68,16 +67,13 @@ function drawInk(marker, item, viewport, geometry) {
 }
 
 export class PdfNotes {
-  constructor({ reader, sidebar, floating, startAnnotating, showReader, onCount, onRegistered }) {
+  constructor({ reader, floating, showReader, onRegistered }) {
     const $ = this.element = (part) => reader.element(part)
-      ?? sidebar.querySelector(`[data-part="${part}"]`)
       ?? floating.querySelector(`[data-part="${part}"]`);
     this.events = new AbortController();
     const { signal } = this.events;
-    this.onCount = onCount;
     this.onRegistered = onRegistered;
     this.reader = reader;
-    this.startAnnotating = startAnnotating;
     this.showReader = showReader;
     this.layer = $("annotation-layer");
     this.dialog = $("note-dialog");
@@ -128,8 +124,8 @@ export class PdfNotes {
         this.fontSizeInput.focus({ preventScroll: true });
         return;
       }
-      const otherAnnotation = event.target.closest(".annotation-marker, .notes-list button");
-      if (otherAnnotation && (this.layer.contains(otherAnnotation) || sidebar.contains(otherAnnotation))) {
+      const otherAnnotation = event.target.closest(".annotation-marker");
+      if (otherAnnotation && this.layer.contains(otherAnnotation)) {
         // Keep the active box open until the other annotation is clicked or moved.
         event.preventDefault();
         return;
@@ -158,7 +154,6 @@ export class PdfNotes {
     window.addEventListener("blur", () => this.cancelMove(), { signal });
     this.menu = $("annotation-menu");
     this.reader.frame.addEventListener("contextmenu", (event) => this.openMenu(event));
-    $("notes-list").addEventListener("contextmenu", (event) => this.openMenu(event));
     $("context-edit").addEventListener("click", () => {
       const item = this.contextItem;
       this.closeMenu();
@@ -324,7 +319,7 @@ export class PdfNotes {
     this.cancelMove();
     this.inlineRequest++;
     this.finishInline(true);
-    this.startAnnotating();
+    this.showReader();
     this.reader.setMode(tool);
     this.setColor(this.colors[tool]);
   }
@@ -782,17 +777,6 @@ export class PdfNotes {
     }
   }
 
-  async locate(annotation) {
-    this.inlineRequest++;
-    this.finishInline(true);
-    this.located = annotation.id;
-    await this.showReader();
-    await this.reader.goTo(annotation.page);
-    this.paintPage();
-    const marker = this.layer.querySelector(".located");
-    marker?.scrollIntoView({ block: "center", inline: "center" });
-  }
-
   paintPage() {
     const current = this.current;
     const page = this.reader.pageNumber;
@@ -879,45 +863,16 @@ export class PdfNotes {
 
   render() {
     const current = this.current;
-    const items = Array.from(current.items.values()).filter((item) => item.kind !== "ink")
-      .sort((first, second) => first.page - second.page || first.y - second.y || first.x - second.x);
-
     this.element("undo-note").disabled = !current.undo.length || Boolean(current.pending.length);
     this.element("ink-mode").disabled = !current.ready;
     this.element("export-notes").hidden = Boolean(current.pdf.element);
     this.element("export-notes").disabled = !current.items.size || Boolean(current.exporting);
-    this.element("notes-empty").hidden = Boolean(items.length);
-    this.onCount(items.length);
     const status = current.ready
       ? "已保存到资料/" + current.document.copyName : "正在保存文档到项目资料…";
     this.element("notes-status").textContent = current.storageError || current.copyError || (current.copying || current.pending.length || current.copyTimer !== undefined
       ? "正在保存批注…" : current.exportStatus || status);
     this.element("retry-notes-save").hidden = !current.storageError && !(current.copyError && current.retryCopy);
 
-    this.element("notes-list").replaceChildren(...items.map((item) => {
-      const entry = document.createElement("li");
-      entry.dataset.annotationId = item.id;
-      const jump = document.createElement("button");
-      jump.type = "button";
-      jump.className = "note-jump";
-      jump.title = "定位到此处";
-      const meta = document.createElement("span");
-      meta.className = "note-meta";
-      meta.append(icon(icons[item.kind]), `${annotationLabel(item.kind)} · 第 ${item.page} 页`);
-      const content = document.createElement("span");
-      content.className = "note-excerpt";
-      content.textContent = item.content || "区域高亮";
-      jump.append(meta, content);
-      jump.addEventListener("click", () => void this.locate(item));
-      const edit = document.createElement("button");
-      edit.type = "button";
-      edit.className = "tool note-edit";
-      edit.textContent = "编辑";
-      edit.setAttribute("aria-label", `编辑第 ${item.page} 页的${annotationLabel(item.kind)}`);
-      edit.addEventListener("click", () => this.openEditor(item));
-      entry.append(jump, edit);
-      return entry;
-    }));
     this.paintPage();
   }
 

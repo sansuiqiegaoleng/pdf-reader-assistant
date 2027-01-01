@@ -97,6 +97,10 @@ export function organizeLibrary(change) {
   });
 }
 
+export function conversations(signal) {
+  return request(base + "/chats", { signal });
+}
+
 export function documentChat(id, change) {
   return request(path(id) + "/chat", change && {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change),

@@ -5,6 +5,7 @@ import AppIcons from "./components/AppIcons.vue";
 import PdfDocumentColumns from "./components/PdfDocumentColumns.vue";
 import PdfReaderPane from "./components/PdfReaderPane.vue";
 import PdfWorkspace from "./components/PdfWorkspace.vue";
+import ChatNavigation from "./components/ChatNavigation.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import { isSupportedFile } from "./pdf/formats.mjs";
@@ -13,7 +14,6 @@ import { useReaderChat } from "./useReaderChat.mjs";
 import { readAnswer } from "./read-answer.mjs";
 
 const view = ref("reader");
-const panel = ref("chat");
 const chat = ref(null);
 const settings = ref(null);
 const translation = ref(null);
@@ -28,7 +28,6 @@ let nextDocumentId = 0;
 
 function selectView(value) {
   view.value = value;
-  if (value !== "reader") panel.value = value;
 }
 
 function collapseReader(event) {
@@ -40,7 +39,7 @@ function collapseReader(event) {
 
 const {
   key, globalPrompt, serverKey, hasKey, thread, question, messages, busy, error, status,
-  saveSettings, reset, openChat, closeChat, folders, manage, refreshFolders, selectRegion, removeDraft, send, stop,
+  saveSettings, reset, openChat, resumeChat, closeChat, folders, manage, refreshFolders, selectRegion, removeDraft, send, stop,
 } = useReaderChat({
   showChat: () => {
     readerExpanded.value = false;
@@ -115,7 +114,6 @@ function activateDocument(id) {
   void translateSelection("");
   activeId.value = id;
   openChat(activeDocument.value?.libraryId, activeDocument.value?.name);
-  panel.value = "chat";
 }
 
 function revealDocument(id) {
@@ -125,7 +123,7 @@ function revealDocument(id) {
 function openDocuments(sources) {
   const added = sources.map(({ file, entry }) => ({
     id: ++nextDocumentId, file, entry, name: file?.name ?? entry.name,
-    pageCount: 0, annotationCount: 0, closing: false,
+    pageCount: 0, closing: false,
   }));
   documents.value.push(...added);
   activateDocument(added[0].id);
@@ -145,7 +143,7 @@ function isLibraryOpen(id) {
 
 function openStored(entry) {
   fileNotice.value = "";
-  const opened = documents.value.find((item) => item.entry?.id === entry.id && !item.closing && item.pageCount);
+  const opened = documents.value.find((item) => (item.libraryId ?? item.entry?.id) === entry.id && !item.closing && item.pageCount);
   if (opened) {
     activateDocument(opened.id);
     selectView("reader");
@@ -161,14 +159,14 @@ async function closeDocument(item) {
   if (!(await panes.get(item.id)?.prepareClose())) {
     item.closing = false;
     activateDocument(item.id);
-    if (item.pageCount) panel.value = "notes";
+    selectView("reader");
     return;
   }
   if (item.libraryId && !documents.value.some(other => other !== item && other.libraryId === item.libraryId)
       && closeChat(item.libraryId) === false) {
     item.closing = false;
     activateDocument(item.id);
-    panel.value = "chat";
+    selectView("chat");
     return;
   }
   const index = documents.value.indexOf(item);
@@ -184,7 +182,6 @@ async function closeDocument(item) {
   }
   if (!documents.value.length) {
     selectView("reader");
-    panel.value = "chat";
     void nextTick(() => document.getElementById("open-library")?.focus());
   }
 }
@@ -231,9 +228,12 @@ function showDocument(id) {
   revealDocument(id);
 }
 
-function startAnnotating(id) {
-  showDocument(id);
-  if (!readerExpanded.value) panel.value = "notes";
+function enterChat(entry) {
+  readerExpanded.value = false;
+  openStored(entry.document);
+  openChat(entry.document.id, entry.document.name);
+  selectView("chat");
+  chat.value?.focus();
 }
 
 onMounted(() => {
@@ -254,7 +254,8 @@ onUnmounted(() => {
       <span class="brand-mark"><svg class="icon"><use href="#i-book"/></svg></span>
       <h1>PDF 阅读助手</h1>
     </div>
-    <button id="settings-button" class="button settings-button" :title="hasKey ? '设置 · 已配置 DeepSeek API' : '设置 · 尚未配置 DeepSeek API'" @click="openSettings()">
+    <ChatNavigation :current="thread?.chatId" :resume="resumeChat" @enter="enterChat"/>
+    <button id="settings-button" class="button settings-button" aria-label="设置" :title="hasKey ? '设置 · 已配置 DeepSeek API' : '设置 · 尚未配置 DeepSeek API'" @click="openSettings()">
       <svg class="icon"><use href="#i-settings"/></svg><span>设置</span>
       <span id="key-status" class="key-status" :data-ready="hasKey" :aria-label="hasKey ? '已设置密钥' : '尚未配置'"></span>
     </button>
@@ -262,8 +263,7 @@ onUnmounted(() => {
 
   <div class="mobile-tabs" aria-label="工作区视图">
     <button id="show-reader" :aria-pressed="view === 'reader'" @click="selectView('reader')"><svg class="icon"><use href="#i-file"/></svg>文档</button>
-    <button id="show-chat" :aria-pressed="view === 'chat'" @click="selectView('chat')"><svg class="icon"><use href="#i-spark"/></svg>问答</button>
-    <button id="show-notes" :aria-pressed="view === 'notes'" :hidden="!activeDocument?.pageCount" @click="selectView('notes')"><svg class="icon"><use href="#i-note"/></svg>批注</button>
+    <button id="show-chat" :aria-pressed="view === 'chat'" @click="selectView('chat')"><svg class="icon"><use href="#i-spark"/></svg>知·agent</button>
   </div>
 
   <main class="workspace" :data-view="view">
@@ -273,8 +273,8 @@ onUnmounted(() => {
         <PdfReaderPane :document="item" :active="item.id === activeId"
           :translation="item.id === activeId ? translation : null" :expanded="readerExpanded"
           @register="panes.set(item.id, $event)" @activate="activateDocument(item.id)" @close="closeDocument(item)"
-          @registered-file="registerFile(item, $event)" @loaded="item.pageCount = $event" @annotation-count="item.annotationCount = $event"
-          @start-annotating="startAnnotating(item.id)" @show-reader="showDocument(item.id)"
+          @registered-file="registerFile(item, $event)" @loaded="item.pageCount = $event"
+          @show-reader="showDocument(item.id)"
           @selection="(rectangle, capture) => selectDocumentRegion(item, rectangle, capture)"
           @cancel-selection="item.id === activeId && removeSelection()"
           @text-selection="item.id === activeId && translateSelection($event)"
@@ -284,14 +284,9 @@ onUnmounted(() => {
     <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文档和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
 
     <aside id="interaction-pane" class="chat" aria-label="阅读侧栏">
-      <div id="sidebar-switcher" class="sidebar-switcher" aria-label="阅读侧栏视图" :hidden="!activeDocument?.pageCount">
-        <button id="sidebar-chat" class="tool mode" :aria-pressed="panel === 'chat'" @click="panel = 'chat'"><svg class="icon"><use href="#i-spark"/></svg>阅读问答</button>
-        <button id="sidebar-notes" class="tool mode" :aria-pressed="panel === 'notes'" @click="panel = 'notes'"><svg class="icon"><use href="#i-note"/></svg>批注<span v-if="activeDocument?.annotationCount" class="annotation-count">{{ activeDocument.annotationCount }}</span></button>
-      </div>
-      <ChatPanel ref="chat" v-show="panel === 'chat' || !activeDocument?.pageCount" v-model="question" :visible="panel === 'chat' || !activeDocument?.pageCount"
+      <ChatPanel ref="chat" v-model="question" :visible="true"
         :thread="thread" :folders="folders" @manage="manage" @refresh-folders="refreshFolders" :busy="busy" :messages="messages" :error="error" :status="status"
         @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection"/>
-      <div id="reader-notes-panels" v-show="panel === 'notes' && activeDocument?.pageCount" class="reader-notes-panels"></div>
       <div id="interaction-height-grip" class="layout-grip height-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整互动栏高度" aria-controls="interaction-pane" title="上下拖动调整互动栏高度，双击恢复"></div>
     </aside>
   </main>

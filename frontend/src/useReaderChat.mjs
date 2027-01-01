@@ -77,7 +77,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
 
   function applyView(session, view) {
     Object.assign(session, {
-      revision: view.revision, scope: view.active.scope, archives: view.archives,
+      chatId: view.active.id, revision: view.revision, scope: view.active.scope, archives: view.archives,
       messages: view.active.turns.flatMap((turn, i) => [
         { id: i * 2, role: "user", content: turn.question, page: turn.page, image: turn.image },
         { id: i * 2 + 1, role: "assistant", content: turn.answer, finished: true,
@@ -110,16 +110,39 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
     } finally { session.saving = false; }
   }
 
+  function createSession(id, documentName) {
+    const session = reactive({ id, documentName, messages: [], archives: [], scope: "folder",
+      status: "", question: "", draft: null, error: null });
+    sessions.set(id, session);
+    return session;
+  }
+
+  async function resumeChat(entry) {
+    const { id, name } = entry.document;
+    const session = sessions.get(id);
+    if (session?.saving || session?.unsaved || session?.controller) {
+      if (!entry.archived && session.chatId === entry.id) return;
+      throw new Error("这份文件的对话正在生成或等待保存，请稍后再试。");
+    }
+    if (entry.archived && (session?.question || session?.draft)) {
+      throw new Error("请先处理这份文件中尚未发送的草稿，再恢复归档。");
+    }
+    const change = entry.archived ? { action: "restore", target: entry.id, revision: entry.revision } : undefined;
+    const view = await documentChat(id, change);
+    if (view.active.id !== entry.id) throw new Error("对话已变更，请刷新列表。");
+    const target = session || createSession(id, name);
+    applyView(target, view);
+    target.error = null;
+    target.status = "";
+  }
+
   function openChat(id, documentName) {
     if (!id) {
       thread.value = null;
       return;
     }
     if (!sessions.has(id)) {
-      const session = reactive({ id, documentName, messages: [], archives: [], scope: "folder",
-        status: "", question: "", draft: null, error: null });
-      sessions.set(id, session);
-      void sync(session);
+      void sync(createSession(id, documentName));
     }
     thread.value = sessions.get(id);
     refreshFolders();
@@ -238,7 +261,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
   void refreshConfig();
   return {
     key, globalPrompt, serverKey, hasKey, thread, question, messages, busy, error, status, folders,
-    saveSettings, openChat, closeChat, manage, refreshFolders, selectRegion, removeDraft, send,
+    saveSettings, openChat, resumeChat, closeChat, manage, refreshFolders, selectRegion, removeDraft, send,
     stop: () => thread.value?.controller?.abort(),
     reset: () => sessions.forEach(session => session.controller?.abort()),
   };

@@ -79,7 +79,7 @@ defineExpose({ focus, scrollDown });
     <header class="chat-header">
       <div class="chat-title">
         <span class="chat-icon"><svg class="icon"><use href="#i-spark"/></svg></span>
-        <h2 id="chat-heading">阅读问答</h2>
+        <h2 id="chat-heading">知·agent</h2>
       </div>
       <span class="model"><span class="model-dot"></span>DeepSeek Flash</span>
     </header>
@@ -117,7 +117,7 @@ defineExpose({ focus, scrollDown });
       <div id="empty-chat" v-if="!thread" class="empty-chat">
         <span class="empty-chat-icon"><svg class="icon"><use href="#i-select"/></svg></span>
         <h3>打开文件，开始问答</h3>
-        <p>每份资料都有独立对话，重新打开后可以继续提问。</p>
+        <p>打开资料开始提问，或从顶部的「知·agent」选择已有对话。</p>
       </div>
       <div id="conversation" v-else class="conversation">
         <p v-if="!messages.length && !error" class="composer-note">

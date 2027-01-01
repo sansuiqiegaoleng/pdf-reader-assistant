@@ -3,7 +3,6 @@ import { shortcutLabel, shortcuts } from "../shortcuts.mjs";
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import AnnotationDialog from "./AnnotationDialog.vue";
 import AnswerBody from "./AnswerBody.vue";
-import NotesPanel from "./NotesPanel.vue";
 import { inkWidths } from "../pdf/annotation-ink.mjs";
 import { annotationFontSizes } from "../pdf/annotation-text.mjs";
 import { librarySource } from "../pdf/library.mjs";
@@ -12,12 +11,11 @@ import { PdfReader } from "../pdf/reader.mjs";
 
 const props = defineProps({ document: Object, active: Boolean, translation: Object, expanded: Boolean });
 const emit = defineEmits([
-  "registered-file", "register", "activate", "close", "loaded", "annotation-count", "start-annotating", "show-reader",
+  "registered-file", "register", "activate", "close", "loaded", "show-reader",
   "selection", "cancel-selection", "text-selection", "configure-translation", "retry-translation",
 ]);
 const root = ref(null);
 const continuous = ref(false);
-const sidebar = ref(null);
 const floating = ref(null);
 const frameId = useId();
 const translationId = useId();
@@ -85,14 +83,11 @@ onMounted(() => {
   });
   notes = new PdfNotes({
     reader,
-    sidebar: sidebar.value.$el,
     floating: floating.value,
-    startAnnotating: () => emit("start-annotating"),
     showReader: () => {
       emit("show-reader");
       return nextTick();
     },
-    onCount: (count) => emit("annotation-count", count),
     onRegistered: (id) => emit("registered-file", id),
   });
   emit("register", { reader, notes, prepareClose });
@@ -117,6 +112,9 @@ onBeforeUnmount(() => {
       <button v-show="document.pageCount" data-part="ink-mode" type="button" class="tool document-ink-mode"
         aria-pressed="false" :aria-keyshortcuts="shortcuts.ink.join(' ')" :title="['手写批注', shortcutLabel('ink')].join(' ')" disabled @click="reader.mode === 'ink' ? notes.exitMode() : notes.activate('ink')">
         <svg class="icon"><use href="#i-pen"/></svg>手写
+      </button>
+      <button data-part="export-notes" class="tool icon-only" aria-label="导出带批注的 PDF" title="导出带批注的 PDF" hidden disabled>
+        <svg class="icon"><use href="#i-download"/></svg>
       </button>
       <button type="button" class="tool icon-only document-close" :aria-label="'关闭 ' + document.name" title="关闭文档"
         :disabled="document.closing" @click="emit('close')"><svg class="icon"><use href="#i-close"/></svg></button>
@@ -190,6 +188,10 @@ onBeforeUnmount(() => {
         </section>
       </div>
 
+      <div v-show="document.pageCount" class="document-save">
+        <span data-part="notes-status" role="status"></span>
+        <button data-part="retry-notes-save" class="tool" type="button" hidden>重试保存</button>
+      </div>
       <div data-part="reader-toolbar" class="reader-toolbar">
         <footer data-part="reader-tools" class="reader-tools" v-show="!expanded" hidden>
           <div class="reader-tools-start">
@@ -216,9 +218,6 @@ onBeforeUnmount(() => {
         </footer>
       </div>
     </div>
-    <Teleport defer to="#reader-notes-panels">
-      <NotesPanel ref="sidebar" v-show="active" :document-name="document.name"/>
-    </Teleport>
     <Teleport to="body">
       <div ref="floating"><AnnotationDialog/></div>
     </Teleport>

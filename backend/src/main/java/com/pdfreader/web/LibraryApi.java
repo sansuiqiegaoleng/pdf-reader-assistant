@@ -61,6 +61,11 @@ class LibraryApi {
         return localResponse(library.get(id));
     }
 
+    @GetMapping("/chats")
+    ResponseEntity<List<LibraryStore.ChatEntry>> conversations() throws IOException {
+        return localResponse(library.conversations());
+    }
+
     @GetMapping("/{id}/chat")
     ResponseEntity<Chat.View> chat(@PathVariable String id) throws IOException {
         return localResponse(library.chat(id).view());
