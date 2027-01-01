@@ -19,6 +19,9 @@ const selected = ref([]);
 const dragged = ref([]);
 const dropTarget = ref("");
 const incomingCount = ref(0);
+const importing = ref(false);
+const canDrop = computed(() => ready.value && !editing.value && (!busy.value || importing.value));
+const importQueue = [];
 const destination = ref("");
 const editing = ref("");
 const name = ref("");
@@ -125,19 +128,43 @@ function dropFiles(event) {
   event.preventDefault();
   const folder = event.target.closest("[data-library-folder]")?.dataset.libraryFolder;
   dropTarget.value = "";
-  if (busy.value || editing.value || !ready.value) {
+  if (!canDrop.value) {
     error.value = "本次拖入的文件未导入，请在当前操作完成后重试。";
     return;
   }
-  // Capture every file before the browser clears the drag data store.
-  const items = Array.from(transfer.items, item => item.getAsFile()).filter(Boolean);
-  const files = transfer.files.length > items.length ? Array.from(transfer.files) : items;
-  if (!files.length) {
+  // Snapshot both browser views before the drop event ends. Some Windows
+  // providers expose an entry even when getAsFile() returns null.
+  const files = Array.from(transfer.files);
+  const items = Array.from(transfer.items).filter(item => item.kind === "file");
+  const count = Math.max(incomingCount.value, files.length, items.length);
+  incomingCount.value = 0;
+  if (!count) {
     error.value = "无法读取拖入的文件，请选择本地文件或使用“导入文件”。";
     return;
   }
-  if (folder && folders.value[folder]) browse(folder);
-  void importFiles(files);
+  // Start reading small batches together while the source is still available.
+  // Large files stay disk-backed to bound memory use.
+  let remaining = 64 * 1024 * 1024;
+  const batch = Array.from({ length: count }, (_, index) => {
+    const item = items[index];
+    const file = files.length >= items.length ? files[index] : item?.getAsFile();
+    const entry = item?.webkitGetAsEntry?.();
+    if (file?.size && file.size <= remaining && isSupportedFile(file)) {
+      remaining -= file.size;
+      const snapshot = file.arrayBuffer().then(bytes => new File([bytes], file.name, {
+        type: file.type, lastModified: file.lastModified,
+      })).catch(() => null);
+      return { file, entry, snapshot };
+    }
+    return { file, entry };
+  });
+  void importFiles(batch, folder ?? active.value);
+}
+
+async function readImport({ file, entry, snapshot }) {
+  const captured = snapshot ? await snapshot : file;
+  if (captured?.size || !entry?.isFile) return captured ?? file;
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
 
 function chooseFiles(event) {
@@ -146,46 +173,62 @@ function chooseFiles(event) {
   void importFiles(files);
 }
 
-async function importFiles(files) {
-  if (!ready.value || busy.value || editing.value || !files.length) return;
+async function importFiles(files, folder = active.value) {
+  if (!canDrop.value || !files.length) return;
+  // Capture the destination at drop time, even while a previous upload is pending.
+  for (const source of files) importQueue.push(source instanceof File ? { file: source, folder } : { ...source, folder });
+  if (importing.value) return;
+  importing.value = true;
   busy.value = true;
-  browse(active.value);
+  browse(folder);
   const known = new Set(documents.value.map(entry => entry.id));
   const imported = new Set();
   const failed = [];
   let duplicates = 0;
+  let processed = 0;
   try {
-    for (const [index, file] of files.entries()) {
-      importStatus.value = `正在导入 ${index + 1} / ${files.length} · ${file.name}`;
-      if (!isSupportedFile(file) || !file.size || file.size > 256 * 1024 * 1024) {
-        failed.push(file.name);
-        continue;
+    let data;
+    do {
+      while (processed < importQueue.length) {
+        const source = importQueue[processed++];
+        const label = source.file?.name || source.entry?.name || `第 ${processed} 份文件`;
+        importStatus.value = `正在导入 ${processed} / ${importQueue.length} · ${label}`;
+        try {
+          const file = await readImport(source);
+          if (!file) {
+            failed.push(label + "（浏览器未提供文件）");
+            continue;
+          }
+          if (!isSupportedFile(file) || !file.size || file.size > 256 * 1024 * 1024) {
+            failed.push(label + (!file.size ? "（空文件）" : file.size > 256 * 1024 * 1024 ? "（超过 256 MB）" : "（格式不支持）"));
+            continue;
+          }
+          const fingerprint = isPdfFile(file) ? await pdfFingerprint(await file.arrayBuffer()) : null;
+          const entry = await saveLibraryDocument(file, fingerprint, source.folder === "none" ? null : source.folder);
+          if (known.has(entry.id) || imported.has(entry.id)) duplicates++;
+          imported.add(entry.id);
+        } catch (failure) {
+          failed.push(label + (failure.status ? `（保存失败 ${failure.status}）` : "（无法读取或上传）"));
+        }
       }
-      try {
-        const fingerprint = isPdfFile(file) ? await pdfFingerprint(await file.arrayBuffer()) : null;
-        const entry = await saveLibraryDocument(file, fingerprint, active.value === "none" ? null : active.value);
-        if (known.has(entry.id) || imported.has(entry.id)) duplicates++;
-        imported.add(entry.id);
-      } catch {
-        failed.push(file.name);
-      }
-    }
-    const data = await loadLibrary();
+      data = await loadLibrary();
+    } while (processed < importQueue.length);
     documents.value = data.documents;
     names.value = data.names;
     assignments.value = data.assignments;
     if (!folders.value[active.value]) browse("none");
     selected.value = visible.value.filter(entry => imported.has(entry.id)).map(entry => entry.id);
-    const added = files.length - failed.length - duplicates;
-    importStatus.value = added ? `已导入 ${added} 份资料。` : "";
+    const added = processed - failed.length - duplicates;
+    importStatus.value = `收到 ${processed} 份文件，已导入 ${added} 份资料。`;
     if (duplicates) importStatus.value += `${duplicates} 份重复资料已保留原分类。`;
-    if (failed.length) error.value = `${failed.length} 份导入失败，请检查格式和大小（单份最多 256 MB）：${failed.slice(0, 3).join("、")}`;
-    await nextTick();
-    dialog.value.querySelector("li button[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
+    if (failed.length) error.value = `${failed.length} 份导入失败：${failed.join("、")}`;
+    void nextTick(() => dialog.value?.querySelector("li button[aria-pressed=true]")?.scrollIntoView({ block: "nearest" }));
   } catch {
     importStatus.value = "";
     error.value = "无法刷新导入结果，请重新打开资料查看。";
   } finally {
+    importQueue.length = 0;
+    importing.value = false;
     busy.value = false;
   }
 }
@@ -251,7 +294,7 @@ async function save(action) {
 <template>
   <dialog ref="dialog" class="settings-dialog library-dialog" aria-labelledby="library-title"
     @dragenter.capture="dragOverFiles" @dragover.capture="dragOverFiles" @drop.capture="dropFiles"
-    :class="{ importing: draggingFiles && ready && !busy && !editing }"
+    :class="{ importing: draggingFiles && canDrop }"
     @close="browse('none')" @cancel="busy && $event.preventDefault()">
     <header class="dialog-head">
       <h2 id="library-title">项目资料</h2>
@@ -322,7 +365,7 @@ async function save(action) {
         </section>
         <LibraryPreview v-if="preview" :key="preview.id" :entry="preview" @open="openEntry(preview)"/>
         <div v-else class="hint">单击文件预览，或将多份文件一起拖入此处</div>
-        <div v-if="draggingFiles && !busy && !editing" class="drop-hint">
+        <div v-if="draggingFiles && canDrop" class="drop-hint">
           <svg class="icon"><use href="#i-upload"/></svg>
           <strong>松开导入{{ incomingCount ? " " + incomingCount + " 份" : "" }}文件</strong>
           <span>目标文件夹 · {{ folders[dropTarget || active] }}</span>
