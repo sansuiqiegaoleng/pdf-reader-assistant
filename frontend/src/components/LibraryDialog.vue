@@ -18,6 +18,7 @@ const active = ref("none");
 const selected = ref([]);
 const dragged = ref([]);
 const dropTarget = ref("");
+const incomingCount = ref(0);
 const destination = ref("");
 const editing = ref("");
 const name = ref("");
@@ -65,10 +66,6 @@ function endDrag() {
 }
 
 function dragOverFolder(event, id) {
-  if (event.dataTransfer.types.includes("Files")) {
-    if (!busy.value && !editing.value) dropTarget.value = id;
-    return;
-  }
   if (!dragged.value.length || active.value === id) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = "move";
@@ -113,16 +110,34 @@ async function show(files = []) {
   }
 }
 
-function handleDrop(files, folder) {
-  if (!dialog.value.open) return false;
+function dragOverFiles(event) {
+  const transfer = event.dataTransfer;
+  if (!transfer.types.includes("Files")) return;
+  event.preventDefault();
+  transfer.dropEffect = "copy";
+  incomingCount.value = Array.from(transfer.items).filter(item => item.kind === "file").length;
+  dropTarget.value = event.target.closest("[data-library-folder]")?.dataset.libraryFolder ?? "";
+}
+
+function dropFiles(event) {
+  const transfer = event.dataTransfer;
+  if (!transfer.types.includes("Files") && !transfer.files.length) return;
+  event.preventDefault();
+  const folder = event.target.closest("[data-library-folder]")?.dataset.libraryFolder;
   dropTarget.value = "";
   if (busy.value || editing.value || !ready.value) {
     error.value = "本次拖入的文件未导入，请在当前操作完成后重试。";
-    return true;
+    return;
+  }
+  // Capture every file before the browser clears the drag data store.
+  const items = Array.from(transfer.items, item => item.getAsFile()).filter(Boolean);
+  const files = transfer.files.length > items.length ? Array.from(transfer.files) : items;
+  if (!files.length) {
+    error.value = "无法读取拖入的文件，请选择本地文件或使用“导入文件”。";
+    return;
   }
   if (folder && folders.value[folder]) browse(folder);
   void importFiles(files);
-  return true;
 }
 
 function chooseFiles(event) {
@@ -175,7 +190,7 @@ async function importFiles(files) {
   }
 }
 
-defineExpose({ show, handleDrop });
+defineExpose({ show });
 onUnmounted(() => loading?.abort());
 
 async function edit(action) {
@@ -235,13 +250,11 @@ async function save(action) {
 
 <template>
   <dialog ref="dialog" class="settings-dialog library-dialog" aria-labelledby="library-title"
+    @dragenter.capture="dragOverFiles" @dragover.capture="dragOverFiles" @drop.capture="dropFiles"
     :class="{ importing: draggingFiles && ready && !busy && !editing }"
     @close="browse('none')" @cancel="busy && $event.preventDefault()">
     <header class="dialog-head">
       <h2 id="library-title">项目资料</h2>
-      <span v-if="draggingFiles && ready && !busy && !editing" class="drop-hint">
-        松开导入「{{ folders[dropTarget || active] }}」
-      </span>
       <button class="tool" :disabled="!ready || busy || !!editing" @click="edit('create')">＋ 新建文件夹</button>
       <button class="button primary" :disabled="!ready || busy || !!editing" @click="fileInput.click()">
         <svg class="icon"><use href="#i-upload"/></svg>导入文件
@@ -308,7 +321,12 @@ async function save(action) {
           </ul>
         </section>
         <LibraryPreview v-if="preview" :key="preview.id" :entry="preview" @open="openEntry(preview)"/>
-        <div v-else class="hint">单击预览，也可拖到文件夹中</div>
+        <div v-else class="hint">单击文件预览，或将多份文件一起拖入此处</div>
+        <div v-if="draggingFiles && !busy && !editing" class="drop-hint">
+          <svg class="icon"><use href="#i-upload"/></svg>
+          <strong>松开导入{{ incomingCount ? " " + incomingCount + " 份" : "" }}文件</strong>
+          <span>目标文件夹 · {{ folders[dropTarget || active] }}</span>
+        </div>
       </div>
     </fieldset>
   </dialog>
@@ -317,7 +335,14 @@ async function save(action) {
 <style scoped>
 .library-dialog { width: min(1050px, calc(100% - 28px)); }
 .library-dialog.importing { outline: 2px dashed var(--accent); outline-offset: -6px; }
-.drop-hint { color: var(--accent-strong); font-size: .85rem; max-width: 35%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.columns { position: relative; }
+.drop-hint {
+  position: absolute; inset: 10px 0 0 calc(20% + 12px); pointer-events: none;
+  display: grid; place-content: center; justify-items: center; gap: 10px; padding: 16px;
+  background: #f5f2fcf2; border: 2px dashed var(--accent); border-radius: 12px;
+  color: var(--accent-strong); font-size: .95rem; overflow-wrap: anywhere; text-align: center;
+}
+.drop-hint .icon { width: 32px; height: 32px; }
 .dialog-head { flex-wrap: wrap; }
 .import-status, [role=alert] { overflow-wrap: anywhere; }
 .import-status { margin: 8px 0 0; }
@@ -351,6 +376,7 @@ form input, select { min-width: 0; flex: 1; font: inherit; color: inherit; backg
 .button { min-height: 33px; }
 .button:disabled { opacity: .55; }
 @media (max-width: 820px) {
+  .drop-hint { inset: 0; grid-row: 2 / -1; }
   .hint { display: none; }
   .columns.previewing { grid-template-rows: auto minmax(110px, 1fr) minmax(160px, 1.3fr); }
   section { overflow: auto; }

@@ -34,14 +34,13 @@ onMounted(() => {
   }, { signal });
   window.addEventListener("drop", (event) => {
     if (!includesFiles(event)) return;
-    event.preventDefault();
     fileDrags = 0;
     dragging.value = false;
     overLibrary.value = false;
+    if (event.defaultPrevented) return;
+    event.preventDefault();
     const files = Array.from(event.dataTransfer.files);
     if (!files.length) return;
-    const folder = event.target.closest?.("[data-library-folder]")?.dataset.libraryFolder;
-    if (libraryDialog.value.handleDrop(files, folder)) return;
     if (targetsLibrary(event)) void libraryDialog.value.show(files);
     else emit("open", files);
   }, { signal });
