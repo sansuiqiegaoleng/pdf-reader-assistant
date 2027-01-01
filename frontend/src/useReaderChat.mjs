@@ -1,3 +1,4 @@
+import { captureScreen, localSkill, parseSkill, saveNote } from "./agent-skills.mjs";
 import { documentChat, loadLibrary } from "./pdf/library.mjs";
 import { index, retrieve, warmLibrary } from "./knowledge.mjs";
 import { computed, onUnmounted, reactive, ref } from "vue";
@@ -18,7 +19,7 @@ function writePreference(storage, key, value) {
   } catch {}
 }
 
-export function useReaderChat({ showChat, focus, scroll, configureKey }) {
+export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools }) {
   const key = ref(readPreference("sessionStorage", KEY_NAME, 300));
   const globalPrompt = ref(readPreference("localStorage", PROMPT_NAME, 6000));
   const serverKey = ref(false);
@@ -81,7 +82,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
       messages: view.active.turns.flatMap((turn, i) => [
         { id: i * 2, role: "user", content: turn.question, page: turn.page, image: turn.image },
         { id: i * 2 + 1, role: "assistant", content: turn.answer, finished: true,
-          incomplete: turn.incomplete, sources: turn.sources },
+          incomplete: turn.incomplete, sources: turn.sources, destinations: turn.destinations },
       ]),
     });
     if (thread.value === session) scroll(true);
@@ -177,7 +178,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
     const session = thread.value;
     if (!session) return;
     showChat();
-    const draft = reactive({ page: rectangle.page, image: "" });
+    const draft = reactive({ page: rectangle.page, image: "", anchor: { x: rectangle.x, y: rectangle.y } });
     session.draft = draft;
     try {
       draft.image = await capture();
@@ -190,71 +191,112 @@ export function useReaderChat({ showChat, focus, scroll, configureKey }) {
   async function send() {
     const session = thread.value;
     if (!session || session.controller || session.saving || session.unsaved || session.revision == null) return;
-    if (!modelAvailable.value || !hasKey.value) await refreshConfig();
     const draft = session.draft;
     const prompt = session.question.trim();
     if (thread.value !== session || session.controller || session.saving || (draft ? !draft.image : !prompt)) return;
-    if (!modelAvailable.value) return showError(session, "本机模型服务未就绪，请检查启动窗口后重试。", send);
-    if (!hasKey.value) {
+    const skill = parseSkill(prompt);
+    const step = skill?.name === "电脑" && /^(点击|上滚|下滚)\s+\d/.test(skill.value);
+    const screen = skill?.name === "浏览器" || (skill?.name === "电脑" && !step);
+    const needsModel = !skill || screen || skill.name === "拟批注";
+    if (skill && !skill.value) return showError(session, "请在技能后输入任务内容。");
+    if (needsModel && (!modelAvailable.value || !hasKey.value)) await refreshConfig();
+    if (session !== thread.value || session.controller || session.saving) return;
+    if (needsModel && !modelAvailable.value) return showError(session, "本机模型服务未就绪，请检查启动窗口后重试。", send);
+    if (needsModel && !hasKey.value) {
       session.waitingForKey = true;
       showError(session, "请在设置中配置 DeepSeek API 密钥。", configureKey, "打开设置");
       configureKey();
       return;
     }
+    if (screen && draft) return showError(session, "请先移除文档选区，再使用屏幕共享。");
+    if (screen && !window.confirm("请选择不含敏感信息的画面。将向 DeepSeek 发送单帧截图和本次问题，截图不存入对话。")) return;
+    const workspace = tools.workspace();
+    if (skill && workspace.active !== session.id) return showError(session, "请等待文档加载完成。");
+    const notePage = draft?.page ?? workspace.page;
     session.error = session.draft = null;
     session.question = "";
     const controller = new AbortController();
     session.controller = controller;
-    session.status = "正在检索资料…";
+    session.executing = Boolean(step);
+    session.status = skill ? "正在使用技能 · " + skill.name : "正在检索资料…";
     const user = { id: crypto.randomUUID(), role: "user", content: prompt || "请解释这处选区",
       image: draft?.image, page: draft?.page };
     const assistant = reactive({ id: crypto.randomUUID(), role: "assistant", content: "", finished: false });
     const recent = session.messages.slice(-24);
-    const selection = draft || recent.findLast(message => message.image);
-    const history = recent.map(({ role, content }) => ({ role, content: content.slice(0, 6000) }));
+    const selection = draft || recent.findLast(message => message.image && !parseSkill(message.content));
+    // Local commands, visited URLs and screen analyses stay out of later model requests.
+    const history = recent.filter((message, i) => !parseSkill(recent[i - i % 2].content))
+      .map(({ role, content }) => ({ role, content: content.slice(0, 6000) }));
     session.messages.push(user, assistant);
     scroll(true);
     let renderTimer;
     let latest = "";
     try {
-      const query = prompt || session.documentName.replace(/\.[^.]+$/, "");
-      const { hits, skipped } = await retrieve(session.id, session.scope, query, controller.signal, draft?.page);
-      controller.signal.throwIfAborted();
+      const local = skill && !needsModel ? await localSkill(skill, tools, draft, controller.signal) : null;
+      if (step && !local) throw new Error("请输入动作和两个 0 到 999 之间的坐标。");
+      let result = local;
+      let hits = local?.hits || [];
+      if (local) {
+        session.status = "已处理 · " + skill.name;
+      } else {
+        const screenImage = screen ? await captureScreen(skill.name, controller.signal) : null;
+        const query = skill?.value || prompt || session.documentName.replace(/\.[^.]+$/, "");
+        if (!screen) {
+          const scope = skill && session.scope !== "off" ? "file" : session.scope;
+          const retrieved = await retrieve(session.id, scope, query, controller.signal, skill ? notePage : draft?.page);
+          hits = skill ? retrieved.hits.filter(hit => !hit.page || hit.page === notePage) : retrieved.hits;
+          session.status = scope === "off" ? "已关闭知识库检索" :
+            "检索到 " + hits.length + " 个片段" + (retrieved.skipped ? " · " + retrieved.skipped + " 份资料未提取到文字" : "");
+        }
+        controller.signal.throwIfAborted();
+        const image = screenImage ? { page: 1, image: screenImage } : skill ? draft : selection;
+        const headers = { "Content-Type": "application/json" };
+        if (key.value) headers.Authorization = "Bearer " + key.value;
+        const response = await fetch("/api/answer", {
+          method: "POST", headers, signal: controller.signal,
+          body: JSON.stringify({ page: image?.page, image: image?.image, previousImage: !draft && !!image && !skill,
+            history: screen ? [] : history, prompt: skill?.value || user.content, skill: skill?.name || "阅读",
+            globalPrompt: screen ? "" : globalPrompt.value,
+            passages: hits.map(hit => hit.source + "\n" + hit.passage) }),
+        });
+        result = await readAnswer(response, (content) => {
+          latest = content;
+          renderTimer ??= setTimeout(() => {
+            renderTimer = undefined;
+            if (thread.value === session) scroll();
+            assistant.content = latest;
+          }, 75);
+        });
+        clearTimeout(renderTimer);
+        if (skill?.name === "拟批注") {
+          if (!result.incomplete && thread.value === session &&
+              window.confirm("将以下便签写入第 " + notePage + " 页？\n\n" + result.output)) {
+            result = await saveNote(tools.writeNote, session.id, notePage, result.output, draft);
+          } else result.output = "批注草稿（尚未写入）\n\n" + result.output;
+        }
+        if (screen) session.status = "已完成单帧分析，屏幕共享已结束。";
+      }
       assistant.sources = hits.map(hit => hit.source);
-      session.status = session.scope === "off" ? "已关闭知识库检索" :
-        "检索到 " + hits.length + " 个片段" + (skipped ? " · " + skipped + " 份资料未提取到文字" : "");
-      const headers = { "Content-Type": "application/json" };
-      if (key.value) headers.Authorization = "Bearer " + key.value;
-      const response = await fetch("/api/answer", {
-        method: "POST", headers, signal: controller.signal,
-        body: JSON.stringify({ page: selection?.page, image: selection?.image, previousImage: !draft && !!selection,
-          history, prompt: user.content, globalPrompt: globalPrompt.value,
-          passages: hits.map(hit => hit.source + "\n" + hit.passage) }),
-      });
-      const result = await readAnswer(response, (content) => {
-        latest = content;
-        renderTimer ??= setTimeout(() => {
-          renderTimer = undefined;
-          if (thread.value === session) scroll();
-          assistant.content = latest;
-        }, 75);
-      });
-      clearTimeout(renderTimer);
+      assistant.destinations = hits.map(hit => ({ id: hit.id, page: hit.page || 1 }));
       Object.assign(assistant, { content: result.output, finished: true, incomplete: result.incomplete });
       session.controller = null;
       await sync(session, { revision: session.revision, action: "append", turn: {
         question: user.content, answer: result.output, image: draft?.image, page: draft?.page,
-        incomplete: result.incomplete, sources: assistant.sources,
+        incomplete: Boolean(result.incomplete), sources: assistant.sources, destinations: assistant.destinations,
       } });
     } catch (exception) {
       session.messages.splice(-2);
       session.question = prompt;
       session.draft ??= draft;
       session.status = "";
-      if (!controller.signal.aborted) showError(session, exception.message || "回答失败，请重试。", send);
+      if (!controller.signal.aborted) {
+        const text = exception.name === "NotAllowedError" ? "未获共享权限，已取消分析。" : exception.message;
+        showError(session, text || "回答失败，请重试。", skill ? undefined : send);
+      }
     } finally {
       clearTimeout(renderTimer);
       session.controller = null;
+      session.executing = false;
     }
   }
 

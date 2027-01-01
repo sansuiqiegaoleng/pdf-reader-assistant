@@ -8,7 +8,9 @@ import java.util.List;
 import java.util.UUID;
 
 record Chat(long revision, Conversation active, List<Conversation> archives) {
-    record Turn(String question, String answer, Integer page, String image, boolean incomplete, List<String> sources) {}
+    record Destination(String id, int page) {}
+    record Turn(String question, String answer, Integer page, String image, boolean incomplete, List<String> sources,
+                List<Destination> destinations) {}
     record Conversation(String id, String scope, List<Turn> turns) {
         static Conversation fresh() {
             return new Conversation(UUID.randomUUID().toString(), "folder", List.of());
@@ -40,6 +42,9 @@ record Chat(long revision, Conversation active, List<Conversation> archives) {
                         || turn.answer == null || turn.answer.isBlank() || turn.answer.length() > 50000
                         || turn.sources == null || turn.sources.size() > 6
                         || turn.sources.stream().anyMatch(s -> s == null || s.length() > 1024)
+                        || (turn.destinations != null && (turn.destinations.size() != turn.sources.size()
+                        || turn.destinations.stream().anyMatch(d -> d == null || d.page < 1 || d.id == null
+                        || !d.id.matches("[a-f0-9]{64}"))))
                         || (turn.page == null) != (turn.image == null)
                         || (turn.image != null && (turn.page < 1 || turn.image.length() > 10485760
                         || !turn.image.startsWith("data:image/jpeg;base64,")))) throw invalid;

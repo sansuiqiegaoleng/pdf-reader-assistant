@@ -17,6 +17,7 @@ public class PdfReaderApplication {
         try {
             var configuration = runtime.prepare();
             var application = new SpringApplication(PdfReaderApplication.class);
+            if (System.getProperty("os.name", "").startsWith("Windows")) application.setHeadless(false);
             application.addInitializers(context -> {
                 context.getEnvironment().getPropertySources()
                         .addFirst(new MapPropertySource("pdfReaderRuntime", configuration));

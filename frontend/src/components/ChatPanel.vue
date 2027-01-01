@@ -1,6 +1,7 @@
 <script setup>
 import { matches, shortcutLabel } from "../shortcuts.mjs";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { skills } from "../agent-skills.mjs";
 import ChatNavigation from "./ChatNavigation.vue";
 import AnswerBody from "./AnswerBody.vue";
 
@@ -14,8 +15,21 @@ const props = defineProps({
   status: String,
 });
 const question = defineModel({ type: String, required: true });
-const emit = defineEmits(["enter", "submit", "stop", "remove", "jump", "manage", "refresh-folders"]);
+const emit = defineEmits(["enter", "source", "submit", "stop", "remove", "jump", "manage", "refresh-folders"]);
 const locked = computed(() => props.busy || props.thread?.saving || props.thread?.unsaved || props.thread?.revision == null);
+const skillMenu = ref(null);
+
+function suggestedStep(message, i) {
+  if (!message.finished || !props.messages[i - 1]?.content.startsWith("/电脑 ")) return "";
+  return message.content.trim().match(/(?:^|\n)(\/电脑 (?:点击|上滚|下滚) \d{1,3} \d{1,3})$/)?.[1] || "";
+}
+
+function chooseSkill(prefix) {
+  question.value = prefix + question.value.replace(/^\/\S+\s*/, "");
+  skillMenu.value.open = false;
+  focus();
+}
+
 const browsing = ref(false);
 const showHistory = computed(() => !props.thread || browsing.value);
 const navigation = ref(null);
@@ -145,14 +159,19 @@ defineExpose({ focus, scrollDown });
           {{ thread.saving ? "正在加载对话…" : "直接提问或框选内容。发送时，相关资料片段和选区会交给 DeepSeek。" }}
         </p>
         <ol id="messages" class="messages">
-          <li v-for="message in messages" :key="message.id" :class="'message-' + message.role">
+          <li v-for="(message, i) in messages" :key="message.id" :class="'message-' + message.role">
             <template v-if="message.role === 'assistant'">
               <div class="message-label">DeepSeek Flash</div>
               <AnswerBody :text="message.content" :finished="message.finished"/>
-              <details v-if="message.sources?.length" class="chat-sources">
+              <details v-if="message.sources?.length" open class="chat-sources">
                 <summary>检索来源 · {{ message.sources.length }}</summary>
-                <div v-for="(source, i) in message.sources" :key="i">[{{ i + 1 }}] {{ source }}</div>
+                <button v-for="(source, i) in message.sources" :key="i" type="button" class="source-link"
+                  @click="emit('source', { label: source, destination: message.destinations?.[i] })">
+                  [{{ i + 1 }}] {{ source }} ↗
+                </button>
               </details>
+              <button v-if="suggestedStep(message, i)" class="button" :disabled="locked || !!question"
+                @click="question = suggestedStep(message, i); focus()">将建议动作填入输入框</button>
               <p v-if="message.incomplete" class="composer-note">本次回答达到长度上限，可以继续追问。</p>
             </template>
             <template v-else><button v-if="message.image" class="reference" @click="emit('jump', message.page)">
@@ -186,12 +205,21 @@ defineExpose({ focus, scrollDown });
             @keydown="handleQuestionKey"></textarea>
           <button v-if="!busy" id="send-button" type="submit" class="send" aria-label="发送到 DeepSeek" title="发送到 DeepSeek"
             :disabled="locked || (thread?.draft ? !thread.draft.image : !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>
-          <button v-else id="stop-button" type="button" class="send" aria-label="停止回答" title="停止回答" @click="emit('stop')">
+          <button v-else-if="!thread?.executing" id="stop-button" type="button" class="send" aria-label="停止回答" title="停止回答" @click="emit('stop')">
             <svg class="icon"><use href="#i-stop"/></svg>
           </button>
         </div>
       </form>
-      <p class="composer-note">{{ composerHint }}</p>
+      <div class="skill-bar">
+        <details ref="skillMenu" class="skill-menu" @keydown.esc.stop="skillMenu.open = false">
+          <summary>技能</summary>
+          <div class="skill-options">
+            <button v-for="[name, prefix, hint] in skills" :key="name" type="button" :disabled="locked"
+              @click="chooseSkill(prefix)"><strong>/{{ name }}</strong>{{ hint }}</button>
+          </div>
+        </details>
+        <span class="composer-note">{{ composerHint }}</span>
+      </div>
       <span id="chat-status" class="composer-note" role="status" aria-live="polite">{{ status }}</span>
     </div>
   </section>

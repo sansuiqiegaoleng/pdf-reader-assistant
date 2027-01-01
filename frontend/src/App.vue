@@ -8,6 +8,7 @@ import PdfWorkspace from "./components/PdfWorkspace.vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import { isSupportedFile } from "./pdf/formats.mjs";
+import { loadLibrary } from "./pdf/library.mjs";
 import { initializeLayout } from "./layout.mjs";
 import { useReaderChat } from "./useReaderChat.mjs";
 import { readAnswer } from "./read-answer.mjs";
@@ -47,6 +48,21 @@ const {
   focus: () => chat.value?.focus(),
   scroll: (force) => chat.value?.scrollDown(force),
   configureKey: () => openSettings(true),
+  workspace: () => ({
+    active: activeDocument.value?.libraryId,
+    page: panes.get(activeId.value)?.reader.pageNumber,
+    total: activeDocument.value?.pageCount,
+    opened: documents.value.filter(item => item.libraryId && !item.closing)
+      .map(item => ({ id: item.libraryId, name: item.name }))
+      .sort((a, b) => Number(b.id === activeDocument.value?.libraryId) - Number(a.id === activeDocument.value?.libraryId)),
+  }),
+  navigate: navigateOpen,
+  writeNote: async (id, page, content, anchor) => {
+    if (activeDocument.value?.libraryId !== id) throw new Error("文件已切换，请返回原文档后再添加批注。");
+    const pane = panes.get(activeId.value);
+    await navigateOpen(id, page);
+    return pane.notes.addAgentNote(id, page, content, anchor);
+  },
 });
 
 function openSettings(focusKey = false) {
@@ -120,8 +136,8 @@ function revealDocument(id) {
 }
 
 function openDocuments(sources) {
-  const added = sources.map(({ file, entry }) => ({
-    id: ++nextDocumentId, file, entry, name: file?.name ?? entry.name,
+  const added = sources.map(({ file, entry, targetPage }) => ({
+    id: ++nextDocumentId, file, entry, targetPage, name: file?.name ?? entry.name,
     pageCount: 0, closing: false,
   }));
   documents.value.push(...added);
@@ -186,9 +202,50 @@ async function closeDocument(item) {
   }
 }
 
+async function navigateOpen(id, page) {
+  const item = [activeDocument.value, ...documents.value].find(doc => doc?.libraryId === id && !doc.closing);
+  if (!item) throw new Error("目标文档已关闭。");
+  if (!Number.isInteger(page) || page < 1 || page > item.pageCount) {
+    throw new Error("页码超出范围，这份文件共 " + item.pageCount + " 页。");
+  }
+  showDocument(item.id);
+  await nextTick();
+  const reader = panes.get(item.id)?.reader;
+  if (!reader) throw new Error("目标文档已关闭。");
+  reader.setMode("browse");
+  await reader.goTo(page);
+}
+
+async function openSource({ destination, label }) {
+  const session = thread.value;
+  try {
+    const { documents: library } = await loadLibrary();
+    if (thread.value !== session) return;
+    // Older turns only stored the visible copy name and PDF page.
+    const entry = library.find(doc => destination ? doc.id === destination.id :
+      label === doc.copyName || label.startsWith(doc.copyName + " · 第 "));
+    if (!entry) throw new Error("这份来源资料已移除或不可用。");
+    const page = destination?.page ?? Number(label.match(/ · 第 (\d+) 页$/)?.[1] || 1);
+    const opened = documents.value.find(item => (item.libraryId ?? item.entry?.id) === entry.id && !item.closing);
+    if (opened?.libraryId) await navigateOpen(entry.id, page);
+    else if (opened) {
+      opened.targetPage = page;
+      showDocument(opened.id);
+    } else openDocuments([{ entry, targetPage: page }]);
+  } catch (exception) {
+    if (session) session.status = exception.message;
+  }
+}
+
 function registerFile(item, id) {
   if (item.libraryId === id) return;
   item.libraryId = id;
+  if (item.targetPage) {
+    const reader = panes.get(item.id)?.reader;
+    if (item.targetPage <= item.pageCount) void reader?.goTo(item.targetPage);
+    else reader?.notice("引用的页码已超出文档范围。");
+    item.targetPage = null;
+  }
   if (activeId.value === item.id) {
     openChat(id, item.name);
     if (item.pendingRegion) selectRegion(...item.pendingRegion);
@@ -285,7 +342,7 @@ onUnmounted(() => {
     <aside id="interaction-pane" class="chat" aria-label="阅读侧栏">
       <ChatPanel ref="chat" v-model="question" :resume="resumeChat" @enter="enterChat"
         :thread="thread" :folders="folders" @manage="manage" @refresh-folders="refreshFolders" :busy="busy" :messages="messages" :error="error" :status="status"
-        @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection"/>
+        @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection" @source="openSource"/>
       <div id="interaction-height-grip" class="layout-grip height-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整互动栏高度" aria-controls="interaction-pane" title="上下拖动调整互动栏高度，双击恢复"></div>
     </aside>
   </main>

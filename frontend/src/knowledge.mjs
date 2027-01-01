@@ -46,14 +46,14 @@ export function rank(rows, query) {
   const idf = term => 1 + Math.log((1 + rows.length) / (1 + (frequency.get(term) || 0)));
   const weights = new Map(vector(query).map(([term, tf]) => [term, tf * idf(term)]));
   const norm = Math.hypot(...weights.values()) || 1;
-  return rows.map(({ terms, passage, source }) => {
+  return rows.map(({ terms, passage, source, id, page }) => {
     let dot = 0, squared = 0;
     for (const [term, tf] of terms) {
       const value = tf * idf(term);
       squared += value * value;
       dot += value * (weights.get(term) || 0);
     }
-    return { passage, source, score: dot / (Math.sqrt(squared) * norm || 1) };
+    return { passage, source, id, page, score: dot / (Math.sqrt(squared) * norm || 1) };
   }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
 }
 
@@ -137,7 +137,7 @@ export async function retrieve(id, scope, query, signal, page) {
     const data = await index(doc).catch(() => []);
     if (!data.length) skipped++;
     for (const chunk of data) {
-      const row = { ...chunk, source: doc.copyName + (chunk.page ? " · 第 " + chunk.page + " 页" : "") };
+      const row = { ...chunk, id: doc.id, source: doc.copyName + (chunk.page ? " · 第 " + chunk.page + " 页" : "") };
       rows.push(row);
       if (doc.id === id && (!page || chunk.page === page || !chunk.page)) current.push(row);
     }

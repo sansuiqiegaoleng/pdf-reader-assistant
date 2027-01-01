@@ -22,6 +22,18 @@ class ChatRequestTest(unittest.TestCase):
         self.assertEqual(messages[:-1], history)
         self.assertEqual(messages[-1]["content"][1]["image_url"], image)
 
+    def test_screen_is_not_described_as_a_pdf(self):
+        for skill in ("电脑", "浏览器"):
+            body = SelectionRequest(skill=skill, prompt="分析", history=[], page=1,
+                                    image="data:image/jpeg;base64,YQ==").upstream_body()
+            self.assertIn("单帧", body["input"][0]["content"][0]["text"])
+            self.assertNotIn("PDF", body["instructions"])
+            self.assertNotIn("tools", body)
+
+    def test_annotation_draft_does_not_claim_a_write(self):
+        body = SelectionRequest(skill="拟批注", prompt="总结", history=[]).upstream_body()
+        self.assertIn("不要声称已经写入", body["instructions"])
+
     def test_invalid_context(self):
         for extra in ({"image": ""}, {"page": 1}, {"passages": ["x"] * 6},
                       {"history": [{"role": "assistant", "content": "回答"}]}):

@@ -377,6 +377,25 @@ export class PdfNotes {
     }
   }
 
+  async addAgentNote(documentId, page, content, anchor) {
+    const current = this.current;
+    if (!current?.ready || current.id !== documentId || page > current.pdf.numPages ||
+        !content.trim() || content.length > 4000) throw new Error("无法添加批注，请检查文档、页码和内容（最多 4000 字）。");
+    const count = [...current.items.values()].filter(item => item.page === page && item.kind === "note").length;
+    const id = crypto.randomUUID();
+    const saved = await this.change(current, {
+      id, kind: "note", page, content, updated: Date.now(),
+      x: anchor?.x ?? .94 - .06 * (Math.floor(count / 12) % 14),
+      y: anchor?.y ?? .08 + .07 * (count % 12),
+    }, false);
+    if (!saved) return false;
+    if (this.current === current && this.reader.pageNumber === page) {
+      this.selectMarker(id);
+      this.marker(id)?.scrollIntoView({ block: "nearest" });
+    }
+    return true;
+  }
+
   create(geometry) {
     const current = this.current;
     if (!current?.ready) return;

@@ -499,3 +499,12 @@ body[data-resizing="row"] * { cursor: row-resize !important; }
 @media (max-width: 380px) {
   .brand-mark { display: none; }
 }
+
+.source-link { display: block; max-width: 100%; text-align: left; background: none; color: var(--accent-strong); border: 0; padding: 5px 0; font-size: inherit; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
+.source-link:hover { color: var(--ink); }
+.skill-bar { display: flex; justify-content: space-between; align-items: baseline; position: relative; margin-top: 6px; }
+.skill-menu summary { cursor: pointer; color: var(--accent-strong); font-weight: 600; font-size: .84rem; }
+.skill-options { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 6; display: grid; max-height: min(46dvh, 330px); overflow: auto; background: white; box-shadow: 0 6px 30px #2c194a26; border: 1px solid var(--line); border-radius: 12px; padding: 6px; }
+.skill-options button { display: grid; grid-template-columns: 4.5em 1fr; border: 0; border-radius: 7px; background: white; padding: 9px; font-size: .82rem; text-align: left; line-height: 1.5; }
+.skill-options strong { color: var(--accent-strong); }
+.skill-options button:hover { background: var(--soft); }
