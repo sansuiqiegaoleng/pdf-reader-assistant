@@ -35,12 +35,25 @@ class LibraryApi {
         return localResponse(library.list());
     }
 
+    @GetMapping("/folders")
+    ResponseEntity<LibraryStore.Folders> folders() throws IOException {
+        return localResponse(library.folders());
+    }
+
+    @PostMapping(value = "/folders", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<LibraryStore.Folders> organize(HttpServletRequest request,
+            @RequestBody LibraryStore.FolderChange change) throws IOException {
+        checkOrigin(request);
+        return localResponse(library.organize(change));
+    }
+
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ResponseEntity<LibraryStore.DocumentState> upload(HttpServletRequest request,
             @RequestPart MultipartFile file,
+            @RequestParam(required = false) String folderId,
             @RequestPart(required = false) List<LibraryStore.Annotation> annotations) throws IOException {
         checkOrigin(request);
-        return localResponse(library.register(file.getOriginalFilename(), file.getInputStream(), annotations));
+        return localResponse(library.register(file.getOriginalFilename(), file.getInputStream(), annotations, folderId));
     }
 
     @GetMapping("/{id}")

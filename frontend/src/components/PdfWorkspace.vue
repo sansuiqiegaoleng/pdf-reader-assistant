@@ -1,45 +1,13 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from "vue";
 
-import { fileAccept } from "../pdf/formats.mjs";
+import LibraryDialog from "./LibraryDialog.vue";
 
-defineProps({ expanded: Boolean, empty: Boolean, notice: String });
+defineProps({ isLibraryOpen: Function, expanded: Boolean, empty: Boolean, notice: String });
 const emit = defineEmits(["open", "open-stored", "toggle-expanded"]);
-const fileInput = ref(null);
 const libraryDialog = ref(null);
-const documents = ref([]);
-const libraryStatus = ref("");
 const dragging = ref(false);
 const events = new AbortController();
-
-function openFiles(fileList) {
-  const files = Array.from(fileList);
-  if (files.length) emit("open", files);
-}
-
-function fileSelected(event) {
-  openFiles(event.target.files);
-  event.target.value = "";
-}
-
-async function showLibrary() {
-  documents.value = [];
-  libraryStatus.value = "正在读取资料…";
-  libraryDialog.value.showModal();
-  try {
-    const response = await fetch("/api/library", { signal: events.signal });
-    if (!response.ok) throw new Error();
-    documents.value = await response.json();
-    libraryStatus.value = documents.value.length ? "" : "还没有保存的文档。";
-  } catch {
-    libraryStatus.value = "无法读取项目资料，请重试。";
-  }
-}
-
-function openStored(entry) {
-  libraryDialog.value.close();
-  emit("open-stored", entry);
-}
 
 onMounted(() => {
   const { signal } = events;
@@ -65,15 +33,12 @@ onMounted(() => {
     event.preventDefault();
     fileDrags = 0;
     dragging.value = false;
-    openFiles(event.dataTransfer.files);
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length && !libraryDialog.value.handleDrop(files)) emit("open", files);
   }, { signal });
 });
 
 onUnmounted(() => events.abort());
-
-function pickFiles() {
-  fileInput.value.click();
-}
 </script>
 
 <template>
@@ -84,9 +49,8 @@ function pickFiles() {
         <span class="reader-heading">文档</span>
       </div>
       <div class="reader-file-actions">
-        <button id="open-library" class="button" type="button" @click="showLibrary">资料</button>
-        <button id="open-file" class="button open-file" type="button" @click="pickFiles">
-          <svg class="icon"><use href="#i-folder"/></svg>打开文件
+        <button id="open-library" class="button" type="button" @click="libraryDialog.show()">
+          <svg class="icon"><use href="#i-folder"/></svg>资料
         </button>
       </div>
       <button id="toggle-reader-fullscreen" class="tool icon-only reader-fullscreen-button" type="button"
@@ -94,7 +58,6 @@ function pickFiles() {
         :aria-label="expanded ? '退出左侧全屏' : '左侧全屏'" :aria-pressed="expanded" @click="emit('toggle-expanded')">
         <svg class="icon"><use :href="expanded ? '#i-fullscreen-exit' : '#i-fullscreen'"/></svg>
       </button>
-      <input hidden id="file-input" ref="fileInput" type="file" :accept="fileAccept" multiple @change="fileSelected">
     </div>
     <p v-if="notice" class="reader-file-notice" role="status">{{ notice }}</p>
 
@@ -113,9 +76,10 @@ function pickFiles() {
           <div class="paper-dot"></div>
         </div>
         <h2>打开文档</h2>
-        <p>可同时拖入多份 PDF、Markdown、Word、TXT 或图片并排阅读。</p>
-        <button id="upload-button" @click="pickFiles" class="button primary"><svg class="icon"><use href="#i-upload"/></svg>选择文件</button>
-        <button @click="showLibrary" class="button" type="button">打开资料</button>
+        <p>从资料中导入或打开文件，也可直接拖入多份文档并排阅读。</p>
+        <button @click="libraryDialog.show()" class="button primary" type="button">
+          <svg class="icon"><use href="#i-folder"/></svg>打开资料
+        </button>
       </div>
     </div>
     <slot v-else/>
@@ -125,17 +89,6 @@ function pickFiles() {
     </Teleport>
     <div id="reader-height-grip" class="layout-grip height-grip" :hidden="expanded" role="separator" tabindex="0"
       aria-orientation="horizontal" aria-label="调整文档区域高度" aria-controls="reader-pane" title="上下拖动调整文档区域高度，双击恢复"></div>
-    <dialog ref="libraryDialog" class="settings-dialog library-dialog" aria-labelledby="library-title">
-      <header class="dialog-head">
-        <h2 id="library-title">项目资料</h2>
-        <button class="tool icon-only" type="button" aria-label="关闭资料" @click="libraryDialog.close()"><svg class="icon"><use href="#i-close"/></svg></button>
-      </header>
-      <p v-if="libraryStatus" role="status">{{ libraryStatus }}</p>
-      <ul v-if="documents.length" class="library-list">
-        <li v-for="entry in documents" :key="entry.id">
-          <button type="button" class="tool" @click="openStored(entry)">{{ entry.copyName }}</button>
-        </li>
-      </ul>
-    </dialog>
+    <LibraryDialog :is-library-open="isLibraryOpen" ref="libraryDialog" @open="emit('open-stored', $event)"/>
   </section>
 </template>

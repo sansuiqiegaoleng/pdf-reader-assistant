@@ -135,6 +135,10 @@ function openFiles(files) {
   if (accepted.length) openDocuments(accepted.map((file) => ({ file })));
 }
 
+function isLibraryOpen(id) {
+  return documents.value.some(item => item.entry?.id === id || panes.get(item.id)?.notes.current?.id === id);
+}
+
 function openStored(entry) {
   fileNotice.value = "";
   const opened = documents.value.find((item) => item.entry?.id === entry.id && !item.closing && item.pageCount);
@@ -174,7 +178,7 @@ async function closeDocument(item) {
   if (!documents.value.length) {
     selectView("reader");
     panel.value = "chat";
-    void nextTick(() => document.getElementById("open-file")?.focus());
+    void nextTick(() => document.getElementById("open-library")?.focus());
   }
 }
 
@@ -254,7 +258,7 @@ onUnmounted(() => {
   </div>
 
   <main class="workspace" :data-view="view">
-    <PdfWorkspace :empty="!documents.length" :notice="fileNotice" :expanded="readerExpanded"
+    <PdfWorkspace :is-library-open="isLibraryOpen" :empty="!documents.length" :notice="fileNotice" :expanded="readerExpanded"
       @open="openFiles" @open-stored="openStored" @toggle-expanded="readerExpanded = !readerExpanded">
       <PdfDocumentColumns :documents="documents" v-slot="{ item }">
         <PdfReaderPane :document="item" :active="item.id === activeId"

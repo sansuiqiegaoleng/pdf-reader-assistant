@@ -1,3 +1,4 @@
+import { pdfFingerprint } from "./library.mjs";
 import { isPdfFile } from "./formats.mjs";
 import { keyCombo, regionHeld, shortcuts } from "../shortcuts.mjs";
 import { getDocument, GlobalWorkerOptions, TextLayer } from "pdfjs-dist";
@@ -5,6 +6,18 @@ import { inkAnnotation, InkPreview, inkSample, maxInkPoints } from "./annotation
 
 const pdfAssets = "/vendor/pdfjs/";
 GlobalWorkerOptions.workerSrc = pdfAssets + "pdf.worker.min.mjs";
+export function loadPdf(bytes) {
+  return getDocument({
+    data: bytes,
+    cMapUrl: pdfAssets + "cmaps/",
+    cMapPacked: true,
+    standardFontDataUrl: pdfAssets + "standard_fonts/",
+    iccUrl: pdfAssets + "iccs/",
+    wasmUrl: pdfAssets + "wasm/",
+    isEvalSupported: false,
+  });
+}
+
 const clamp = (number, min, max) => Math.max(min, Math.min(max, number));
 const minZoom = .05;
 const maxZoom = 4;
@@ -198,18 +211,8 @@ export class PdfReader {
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (sequence !== this.openSequence) return;
-      const fingerprint = crypto.subtle.digest("SHA-256", bytes)
-        .then((hash) => Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(""))
-        .catch(() => null);
-      task = getDocument({
-        data: bytes,
-        cMapUrl: pdfAssets + "cmaps/",
-        cMapPacked: true,
-        standardFontDataUrl: pdfAssets + "standard_fonts/",
-        iccUrl: pdfAssets + "iccs/",
-        wasmUrl: pdfAssets + "wasm/",
-        isEvalSupported: false,
-      });
+      const fingerprint = pdfFingerprint(bytes);
+      task = loadPdf(bytes);
       this.pendingTask = task;
       let cancelled = false;
       task.onPassword = (update, reason) => {

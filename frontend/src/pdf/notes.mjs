@@ -9,26 +9,6 @@ const icons = { highlight: "marker", note: "note", text: "text", ink: "pen" };
 const revisionOf = (item) => item ? String(item.revision ?? item.updated) : null;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const pendingMoveFor = (current, id) => current.pending.find((edit) => edit.id === id && edit.checkRevision && !edit.undoing);
-let database;
-
-function withStore(mode, operation) {
-  database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("pdf-reader", 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("annotations", { keyPath: "id" })
-        .createIndex("document", "documentId");
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  return database.then((db) => new Promise((resolve, reject) => {
-    const transaction = db.transaction("annotations", mode);
-    const request = operation(transaction.objectStore("annotations"));
-    transaction.oncomplete = () => resolve(request.result);
-    transaction.onabort = () => reject(transaction.error);
-  }));
-}
-
 function icon(name) {
   const svg = document.createElementNS(svgNS, "svg");
   const use = document.createElementNS(svgNS, "use");
@@ -288,14 +268,11 @@ export class PdfNotes {
     current.storageError = "";
     this.update(current);
     try {
-      const legacyId = await current.fingerprint;
       let document;
       if (current.storedId) {
         document = await libraryDocument(current.storedId);
       } else {
-        const legacy = legacyId ? await withStore("readonly", (store) =>
-          store.index("document").getAll(legacyId)).catch(() => []) : [];
-        document = await saveLibraryDocument(current.file, legacy.map(({ documentId, ...item }) => item));
+        document = await saveLibraryDocument(current.file, await current.fingerprint);
       }
 
       const previous = [...this.pendingDocuments].find((item) => item.id === document.id && item !== current);

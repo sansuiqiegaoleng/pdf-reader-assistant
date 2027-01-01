@@ -15,12 +15,16 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
@@ -58,7 +62,101 @@ class LibraryStore {
         return entries;
     }
 
-    DocumentState register(String originalName, InputStream input, List<Annotation> legacy) throws IOException {
+    record Folders(Map<String, String> names, Map<String, String> assignments) {}
+    record FolderChange(String action, String folderId, String name, List<String> documentIds) {}
+
+    synchronized Folders folders() throws IOException {
+        var path = data.resolve("folders.json");
+        if (Files.notExists(path, NOFOLLOW_LINKS)) return new Folders(Map.of(), Map.of());
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) throw new IOException("Invalid folder index");
+        return json.readValue(path.toFile(), Folders.class);
+    }
+
+    synchronized Folders organize(FolderChange change) throws IOException {
+        var current = folders();
+        var names = new LinkedHashMap<>(current.names());
+        var assignments = new LinkedHashMap<>(current.assignments());
+        var id = change.folderId();
+        var invalid = new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if (change.action() == null) throw invalid;
+        if (id != null && !names.containsKey(id)) throw missing();
+        switch (change.action()) {
+            case "create", "rename" -> {
+                if ("create".equals(change.action()) != (id == null)) throw invalid;
+                var name = change.name() == null ? "" : change.name().strip();
+                if (name.isBlank() || name.length() > 64 || name.equals("默认文件夹")) {
+                    throw invalid;
+                }
+                for (var entry : names.entrySet()) {
+                    if (!entry.getKey().equals(id) && name.equalsIgnoreCase(entry.getValue())) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT);
+                    }
+                }
+                names.put(id == null ? UUID.randomUUID().toString() : id, name);
+            }
+            case "delete" -> {
+                if (id == null) throw invalid;
+                names.remove(id);
+                assignments.values().removeIf(id::equals);
+            }
+            case "move", "remove" -> {
+                if ("remove".equals(change.action()) && id != null) throw invalid;
+                if (change.documentIds() == null || change.documentIds().isEmpty()) throw invalid;
+                for (var document : change.documentIds()) {
+                    if (!Files.isRegularFile(documentPath(document).resolve("document.json"), NOFOLLOW_LINKS)) {
+                        throw missing();
+                    }
+                    if (id == null) assignments.remove(document);
+                    else assignments.put(document, id);
+                }
+            }
+            default -> throw invalid;
+        }
+        var updated = new Folders(names, assignments);
+        Files.createDirectories(data);
+        if ("remove".equals(change.action())) {
+            trashDocuments(change.documentIds(), updated);
+            return updated;
+        }
+        saveJson(data.resolve("folders.json"), updated);
+        return updated;
+    }
+
+    private void trashDocuments(List<String> ids, Folders updated) throws IOException {
+        var trash = data.resolve("trash");
+        if (Files.notExists(trash, NOFOLLOW_LINKS)) Files.createDirectory(trash);
+        if (!Files.isDirectory(trash, NOFOLLOW_LINKS)) throw new IOException("Invalid trash directory");
+        var batch = Files.createTempDirectory(trash, "deleted-");
+        record Move(Path from, Path to) {}
+        var moves = new ArrayDeque<Move>();
+        for (var id : Set.copyOf(ids)) {
+            var copy = copyPath(get(id));
+            if (Files.exists(copy, NOFOLLOW_LINKS)) {
+                if (!Files.isRegularFile(copy, NOFOLLOW_LINKS)) throw new IOException("Invalid library copy");
+                moves.add(new Move(copy, batch.resolve(copy.getFileName())));
+            }
+            moves.add(new Move(documentPath(id), batch.resolve(id)));
+        }
+        var completed = new ArrayDeque<Move>();
+        try {
+            for (var move : moves) {
+                Files.move(move.from(), move.to());
+                completed.push(move);
+            }
+            saveJson(data.resolve("folders.json"), updated);
+        } catch (IOException failure) {
+            for (var move : completed) {
+                try {
+                    Files.move(move.to(), move.from());
+                } catch (IOException rollback) {
+                    failure.addSuppressed(rollback);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    DocumentState register(String originalName, InputStream input, List<Annotation> legacy, String folderId) throws IOException {
         var digest = sha256();
         var format = extension(originalName);
         if (!FORMATS.contains(format)) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
@@ -71,7 +169,9 @@ class LibraryStore {
                 var folder = data.resolve(id);
                 var manifest = folder.resolve("document.json");
                 var source = folder.resolve("source");
-                if (!Files.isRegularFile(manifest, NOFOLLOW_LINKS)) {
+                boolean isNew = !Files.isRegularFile(manifest, NOFOLLOW_LINKS);
+                if (isNew) {
+                    if (folderId != null && !folders().names().containsKey(folderId)) throw missing();
                     Files.createDirectories(folder);
                     Files.move(staged, source, ATOMIC_MOVE, REPLACE_EXISTING);
                     var name = safeName(originalName);
@@ -89,6 +189,10 @@ class LibraryStore {
                     } finally {
                         Files.deleteIfExists(originalCopy);
                     }
+                }
+                // Reimporting an existing document must preserve its current folder.
+                if (isNew && folderId != null) {
+                    organize(new FolderChange("move", folderId, null, List.of(id)));
                 }
                 return doc;
             }
@@ -191,13 +295,16 @@ class LibraryStore {
     }
 
     private void save(DocumentState doc) throws IOException {
-        var folder = data.resolve(doc.id());
-        var staged = Files.createTempFile(folder, ".document-", ".part");
+        saveJson(data.resolve(doc.id()).resolve("document.json"), doc);
+    }
+
+    private void saveJson(Path path, Object value) throws IOException {
+        var staged = Files.createTempFile(path.getParent(), ".metadata-", ".part");
         try {
             try (var output = Files.newOutputStream(staged)) {
-                json.writeValue(output, doc);
+                json.writeValue(output, value);
             }
-            Files.move(staged, folder.resolve("document.json"), ATOMIC_MOVE, REPLACE_EXISTING);
+            Files.move(staged, path, ATOMIC_MOVE, REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(staged);
         }
