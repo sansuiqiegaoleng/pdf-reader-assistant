@@ -2,6 +2,7 @@
 import { matches, shortcutLabel } from "../shortcuts.mjs";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { skills } from "../agent-skills.mjs";
+import { useVoiceQuestion } from "../useVoiceQuestion.mjs";
 import ChatNavigation from "./ChatNavigation.vue";
 import AnswerBody from "./AnswerBody.vue";
 
@@ -36,6 +37,13 @@ const showHistory = computed(() => !props.thread || browsing.value);
 const navigation = ref(null);
 const scroll = ref(null);
 const textarea = ref(null);
+const voiceStatus = useVoiceQuestion({
+  textarea, question,
+  disabled: computed(() => locked.value || showHistory.value || !!(props.thread?.draft && !props.thread.draft.image)),
+  thread: () => props.thread,
+  draft: () => props.thread?.draft,
+  submit: () => emit("submit"),
+});
 let resizeObserver;
 
 function toggleHistory() {
@@ -75,7 +83,8 @@ onUnmounted(() => resizeObserver?.disconnect());
 const composerHint = computed(() => {
   const send = shortcutLabel("send");
   const newline = shortcutLabel("newline");
-  return [send && send + " 发送", newline && newline + " 换行"].filter(Boolean).join(" · ");
+  const voice = shortcutLabel("voice");
+  return [voice && "按住 " + voice + " 说话，松开发送", send && send + " 发送", newline && newline + " 换行"].filter(Boolean).join(" · ");
 });
 
 function handleQuestionKey(event) {
@@ -191,6 +200,7 @@ defineExpose({ focus, scrollDown });
     </div>
 
     <div v-show="!showHistory" class="chat-footer">
+      <div v-if="voiceStatus" class="voice-status" role="status">{{ voiceStatus }}</div>
       <form id="chat-form" class="composer" @submit.prevent="emit('submit')">
         <div v-if="thread?.draft" id="draft-selection" class="draft-selection">
           <img v-if="thread.draft.image" id="draft-image" :src="thread.draft.image" alt="">

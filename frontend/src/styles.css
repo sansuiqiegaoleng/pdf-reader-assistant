@@ -430,6 +430,7 @@ body[data-resizing="column"] * { cursor: col-resize !important; }
 body[data-resizing="row"] * { cursor: row-resize !important; }
 .composer { align-items: stretch; flex-direction: column; }
 .composer-row { display: flex; gap: 5px; align-items: flex-end; }
+.voice-status { margin: 0 2px 6px; color: var(--ink); font-size: .83rem; overflow-wrap: anywhere; max-height: 5em; overflow: auto; }
 .draft-selection { align-self: flex-start; max-width: 100%; display: flex; align-items: center; gap: 7px; padding: 3px 4px 3px 7px; border: 1px solid #e5dafa; border-radius: 8px; color: #583a9a; background: #f5efff; font-size: .79rem; font-weight: 600; }
 .draft-selection img { display: block; width: 42px; height: 27px; object-fit: contain; border-radius: 4px; background: #eae3f7; }
 .draft-selection .tool { min-width: 26px; min-height: 25px; }
