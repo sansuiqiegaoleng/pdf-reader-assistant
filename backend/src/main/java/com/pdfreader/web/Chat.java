@@ -10,7 +10,7 @@ import java.util.UUID;
 record Chat(long revision, Conversation active, List<Conversation> archives) {
     record Destination(String id, int page) {}
     record Turn(String question, String answer, Integer page, String image, boolean incomplete, List<String> sources,
-                List<Destination> destinations) {}
+                List<Destination> destinations, List<String> skills) {}
     record Conversation(String id, String scope, List<Turn> turns) {
         static Conversation fresh() {
             return new Conversation(UUID.randomUUID().toString(), "folder", List.of());
@@ -40,7 +40,9 @@ record Chat(long revision, Conversation active, List<Conversation> archives) {
                 var turn = change.turn;
                 if (turn == null || turn.question == null || turn.question.isBlank() || turn.question.length() > 6000
                         || turn.answer == null || turn.answer.isBlank() || turn.answer.length() > 50000
-                        || turn.sources == null || turn.sources.size() > 6
+                        || (turn.skills != null && (turn.skills.size() > 6 || turn.skills.stream()
+                        .anyMatch(name -> name == null || !name.matches("阅读|精读|核证|翻页|来源|拟批注|批注|搜索|打开|浏览器|电脑"))))
+                        || turn.sources == null || turn.sources.size() > 30
                         || turn.sources.stream().anyMatch(s -> s == null || s.length() > 1024)
                         || (turn.destinations != null && (turn.destinations.size() != turn.sources.size()
                         || turn.destinations.stream().anyMatch(d -> d == null || d.page < 1 || d.id == null

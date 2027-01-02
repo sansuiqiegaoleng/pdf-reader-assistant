@@ -122,16 +122,33 @@ export function normalizeVector(values) {
   return Float32Array.from(values, value => value / norm);
 }
 
-async function embed(input, signal) {
+async function embed(input, signal, retry = true) {
   const response = await fetch("/api/embeddings", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input }), signal,
   });
-  if (!response.ok) throw new Error(response.status === 503 ? "未配置硅基流动密钥" :
-    response.status === 429 ? "硅基流动请求限流" : "硅基流动向量服务不可用");
+  if (!response.ok) {
+    if (retry && [429, 502, 504].includes(response.status)) {
+      await new Promise(resolve => setTimeout(resolve, response.status === 429 ? 1500 : 500));
+      signal.throwIfAborted();
+      return embed(input, signal, false);
+    }
+    if (input.length > 1 && [400, 413, 422].includes(response.status)) {
+      const mid = Math.ceil(input.length / 2);
+      const left = await embed(input.slice(0, mid), signal);
+      return left.concat(await embed(input.slice(mid), signal));
+    }
+    const { error } = await response.json().catch(() => ({}));
+    throw new Error(error || "向量请求失败 HTTP " + response.status);
+  }
   const data = await response.json();
   if (!Array.isArray(data) || data.length !== input.length) throw new Error("向量数量不匹配");
   return data.map(normalizeVector);
+}
+
+export async function testEmbedding() {
+  const [vector] = await embed(["知识库连接测试"], new AbortController().signal, false);
+  return vector.length;
 }
 
 export function cosine(query, vector) {
@@ -155,7 +172,7 @@ async function semanticRank(rows, query, signal, progress) {
     const key = modelKey + first.id + ":" + first.offset;
     const batch = rows.slice(i, end);
     let vectors = await cache("readonly", store => store.get(key)).catch(() => null);
-    if (vectors?.length !== batch.length) {
+    if (vectors?.length !== batch.length || vectors.some(v => v?.length !== question.length)) {
       progress?.("正在生成知识库向量 · " + i + " / " + rows.length);
       vectors = await embed(batch.map(row => row.passage), signal);
       await cache("readwrite", store => store.put(vectors, key)).catch(() => {});
@@ -209,7 +226,7 @@ export async function retrieve(id, scope, query, signal, page, progress, skill, 
     }
   }
   // Include the selected page, or an opening passage for broad questions like “总结本文”.
-  const candidates = skill === "拟批注" ? current : rows;
+  const candidates = skill === "拟批注" || skill === "目标页" ? current : rows;
   const { hits, method } = await searchRows(candidates, query, signal, progress);
   // Resolve references against freshly indexed rows inside the current scope.
   if (skill === "核证" && !hits.length && references?.length) {
@@ -217,7 +234,7 @@ export async function retrieve(id, scope, query, signal, page, progress, skill, 
       const row = rows.find(row => row.id === id && (row.page || 1) === page);
       if (row && !hits.includes(row)) hits.push(row);
     }
-    if (hits.length) return { hits: hits.slice(0, 5), skipped, method: "回查上一条回答的来源页" };
+    if (hits.length) return { hits: hits.slice(0, 5), skipped, method: method + " · 回查来源页" };
   }
   if (skill === "精读" && current.length) {
     const selected = [current[0], ...hits.slice(0, 2), current[Math.floor(current.length / 2)], current.at(-1), ...hits];

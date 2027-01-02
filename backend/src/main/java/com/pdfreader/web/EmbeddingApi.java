@@ -55,7 +55,7 @@ class EmbeddingApi {
     record Batch(List<Item> data) {}
 
     @PostMapping(value = "/api/embeddings", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<float[][]> embed(HttpServletRequest request, @RequestBody Query query)
+    ResponseEntity<?> embed(HttpServletRequest request, @RequestBody Query query)
             throws IOException, InterruptedException {
         if (!("http://" + request.getHeader("Host")).equals(request.getHeader("Origin"))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -65,25 +65,52 @@ class EmbeddingApi {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         var token = key();
-        if (token.isBlank()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (token.isBlank()) return failure(503, "未配置 SILICONFLOW_API_KEY");
         var body = json.writeValueAsBytes(Map.of("model", MODEL, "input", query.input));
         var upstream = HttpRequest.newBuilder(ENDPOINT).timeout(Duration.ofSeconds(40))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
-        var response = client.send(upstream, HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() != 200) {
-            throw new ResponseStatusException(response.statusCode() == 429 ?
-                    HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_GATEWAY);
+        HttpResponse<byte[]> response;
+        try {
+            response = client.send(upstream, HttpResponse.BodyHandlers.ofByteArray());
+        } catch (java.net.http.HttpTimeoutException timeout) {
+            return failure(504, "连接硅基流动超时");
+        } catch (IOException network) {
+            return failure(502, "无法连接硅基流动，请检查网络");
         }
-        var items = json.readValue(response.body(), Batch.class).data();
+        if (response.statusCode() != 200) {
+            int status = response.statusCode();
+            String reason = switch (status) {
+                case 400, 413, 422 -> "输入长度、格式或批量大小不符合要求";
+                case 401 -> "密钥无效或已失效";
+                case 402 -> "账户余额不足";
+                case 403 -> "账户或模型访问受限";
+                case 404 -> "找不到模型或接口";
+                case 429 -> "请求限流";
+                default -> "上游服务异常";
+            };
+            return failure(status >= 400 && status < 500 ? status : 502,
+                    "硅基流动 HTTP " + status + " · " + reason);
+        }
+        Batch batch;
+        try {
+            batch = json.readValue(response.body(), Batch.class);
+        } catch (tools.jackson.core.JacksonException invalid) {
+            return failure(502, "硅基流动返回格式异常");
+        }
+        var items = batch == null ? null : batch.data();
         var vectors = new float[query.input.size()][];
-        var invalid = new ResponseStatusException(HttpStatus.BAD_GATEWAY);
-        if (items == null || items.size() != vectors.length) throw invalid;
+        var invalid = failure(502, "硅基流动返回的向量数量、索引或维度异常");
+        if (items == null || items.size() != vectors.length) return invalid;
         for (var item : items) {
-            if (item.index < 0 || item.index >= vectors.length || vectors[item.index] != null
-                    || item.embedding == null || item.embedding.length != 4096) throw invalid;
+            if (item == null || item.index < 0 || item.index >= vectors.length || vectors[item.index] != null
+                    || item.embedding == null || item.embedding.length != 4096) return invalid;
             vectors[item.index] = item.embedding;
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(vectors);
+    }
+
+    private ResponseEntity<?> failure(int status, String reason) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("error", reason));
     }
 }

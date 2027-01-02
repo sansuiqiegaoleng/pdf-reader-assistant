@@ -1,4 +1,5 @@
 <script setup>
+import { testEmbedding } from "../knowledge.mjs";
 import { nextTick, ref } from "vue";
 import { actions, keyCombo, label, modifiers, resetShortcuts, saveShortcuts, shortcutDraft } from "../shortcuts.mjs";
 
@@ -45,6 +46,19 @@ const dialog = ref(null);
 const apiInput = ref(null);
 const promptInput = ref(null);
 const key = ref("");
+const embeddingStatus = ref("");
+const checking = ref(false);
+async function checkEmbedding() {
+  checking.value = true;
+  embeddingStatus.value = "正在测试…";
+  try {
+    embeddingStatus.value = "连接成功，返回 " + await testEmbedding() + " 维向量";
+  } catch (error) {
+    embeddingStatus.value = error.message;
+  } finally {
+    checking.value = false;
+  }
+}
 const prompt = ref("");
 const direct = ref(false);
 const savedDirect = ref(null);
@@ -141,6 +155,11 @@ defineExpose({ open });
       <p id="key-description" class="setting-note">密钥保留到当前标签页关闭。可在
         <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">DeepSeek 开放平台</a>创建。
       </p>
+      <div class="settings-divider"></div>
+      <strong>硅基流动 · Qwen/Qwen3-VL-Embedding-8B</strong>
+      <p class="setting-note">从服务器环境或 .env 读取 SILICONFLOW_API_KEY。测试只发送一条固定短文本。</p>
+      <button type="button" class="button" :disabled="checking" @click="checkEmbedding">测试向量连接</button>
+      <p class="setting-note" role="status">{{ embeddingStatus }}</p>
       <label for="desktop-mode">桌面动作</label>
       <select id="desktop-mode" v-model="direct" :disabled="saving || savedDirect === null" aria-describedby="desktop-description">
         <option :value="false">逐步批准</option>

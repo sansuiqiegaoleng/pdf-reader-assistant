@@ -217,11 +217,11 @@ async function navigateOpen(id, page) {
   await reader.goTo(page);
 }
 
-async function openSource({ destination, label }) {
+async function openSource({ destination, label }, forAgent = false) {
   const session = thread.value;
   try {
     const { documents: library } = await loadLibrary();
-    if (thread.value !== session) return;
+    if (thread.value !== session) throw new Error("已切换对话。");
     // Older turns only stored the visible copy name and PDF page.
     const entry = library.find(doc => destination ? doc.id === destination.id :
       label === doc.copyName || label.startsWith(doc.copyName + " · 第 "));
@@ -233,7 +233,9 @@ async function openSource({ destination, label }) {
       opened.targetPage = page;
       showDocument(opened.id);
     } else openDocuments([{ entry, targetPage: page }]);
+    return { id: entry.id, page, source: label };
   } catch (exception) {
+    if (forAgent) throw exception;
     if (session) session.status = exception.message;
   }
 }

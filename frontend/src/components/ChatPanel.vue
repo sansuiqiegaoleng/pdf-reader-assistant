@@ -1,7 +1,7 @@
 <script setup>
 import { matches, shortcutLabel } from "../shortcuts.mjs";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { parseSkill, skills } from "../agent-skills.mjs";
+import { skills } from "../agent-skills.mjs";
 import ChatNavigation from "./ChatNavigation.vue";
 import AnswerBody from "./AnswerBody.vue";
 
@@ -20,8 +20,8 @@ const emit = defineEmits(["enter", "source", "submit", "stop", "remove", "jump",
 const locked = computed(() => !props.ready || props.busy || props.thread?.saving || props.thread?.unsaved || props.thread?.revision == null);
 const skillMenu = ref(null);
 
-function suggestedStep(message, i) {
-  if (!message.finished || parseSkill(props.messages[i - 1]?.content || "")?.name !== "电脑") return "";
+function suggestedStep(message) {
+  if (!message.finished || message.skills?.at(-1) !== "电脑") return "";
   return message.content.trim().match(/(?:^|\n)(\/电脑 (?:点击|上滚|下滚) \d{1,3} \d{1,3})$/)?.[1] || "";
 }
 
@@ -160,9 +160,9 @@ defineExpose({ focus, scrollDown });
           {{ thread.saving ? "正在加载对话…" : "检索时，问题和范围内未缓存的文字片段会发送至硅基流动。相关片段和选区会交给 DeepSeek。" }}
         </p>
         <ol id="messages" class="messages">
-          <li v-for="(message, i) in messages" :key="message.id" :class="'message-' + message.role">
+          <li v-for="message in messages" :key="message.id" :class="'message-' + message.role">
             <template v-if="message.role === 'assistant'">
-              <div class="message-label">DeepSeek Flash</div>
+              <div class="message-label">DeepSeek Flash<span v-if="message.skills?.length"> · {{ message.skills.join(" → ") }}</span></div>
               <AnswerBody :text="message.content" :finished="message.finished"/>
               <details v-if="message.sources?.length" open class="chat-sources">
                 <summary>检索来源 · {{ message.sources.length }}</summary>
@@ -171,15 +171,18 @@ defineExpose({ focus, scrollDown });
                   [{{ i + 1 }}] {{ source }} ↗
                 </button>
               </details>
-              <button v-if="suggestedStep(message, i)" class="button" :disabled="locked || !!question"
-                @click="question = suggestedStep(message, i); focus()">将建议动作填入输入框</button>
-              <p v-if="message.incomplete" class="composer-note">本次回答达到长度上限，可以继续追问。</p>
+              <button v-if="suggestedStep(message)" class="button" :disabled="locked || !!question"
+                @click="question = suggestedStep(message); focus()">将建议动作填入输入框</button>
+              <p v-if="message.incomplete" class="composer-note">本次任务未完成，可以继续追问。</p>
             </template>
             <template v-else><button v-if="message.image" class="reference" @click="emit('jump', message.page)">
               <img :src="message.image" alt="框选截图">返回第 {{ message.page }} 页
             </button>{{ message.content }}</template>
           </li>
         </ol>
+        <button v-if="thread.share" type="button" class="button" @click="thread.share()">
+          选择分享画面并发送单帧截图给 DeepSeek
+        </button>
         <div v-if="error" id="chat-error" class="chat-error" role="status">
           <p id="error-text">{{ error.text }}</p>
           <button v-if="error.action" id="retry-button" type="button" class="button" @click="error.action">{{ error.label }}</button>

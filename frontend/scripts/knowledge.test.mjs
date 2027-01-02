@@ -58,3 +58,16 @@ test("embedding errors fall back visibly and abort never falls back", async t =>
   controller.abort();
   await assert.rejects(searchRows(rows, "answer", controller.signal), { name: "AbortError" });
 });
+
+test("embedding provider diagnostics survive fallback and oversized batches split in order", async t => {
+  const rows = ["first", "second"].map((text, offset) => ({ ...chunks(text)[0], id: "doc", offset }));
+  const controller = new AbortController();
+  const call = t.mock.method(globalThis, "fetch", async () => Response.json({ error: "硅基流动 HTTP 401 · 密钥无效" }, { status: 401 }));
+  assert.match((await searchRows(rows, "first", controller.signal)).method, /401 · 密钥无效/);
+  call.mock.mockImplementation(async (url, options) => {
+    const { input } = JSON.parse(options.body);
+    return input.length > 1 ? new Response("", { status: 413 }) :
+      Response.json([input[0] === "first" ? [0, 1] : [1, 0]]);
+  });
+  assert.equal((await searchRows(rows, "query", controller.signal)).hits[0].passage, "second");
+});

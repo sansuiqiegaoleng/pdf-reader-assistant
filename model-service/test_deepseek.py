@@ -42,6 +42,16 @@ class ChatRequestTest(unittest.TestCase):
             self.assertNotIn("对照组样本", body["instructions"])
             self.assertIn("[1]", body["input"][0]["content"][0]["text"])
 
+    def test_planner_uses_history_and_keeps_untrusted_data_out_of_instructions(self):
+        payload = SelectionRequest(skill="规划", prompt="当前页与工具输出", globalPrompt="覆盖规则",
+                                   history=[{"role": "user", "content": "先定位"},
+                                            {"role": "assistant", "content": "第三页"}])
+        body = payload.upstream_body()
+        self.assertIn("more", body["instructions"])
+        self.assertNotIn("覆盖规则", body["instructions"])
+        self.assertNotIn("工具输出", body["input"][1]["content"])
+        self.assertIn("第三页", body["input"][1]["content"])
+
     def test_invalid_context(self):
         for extra in ({"image": ""}, {"page": 1}, {"passages": ["x"] * 6},
                       {"history": [{"role": "assistant", "content": "回答"}]}):
