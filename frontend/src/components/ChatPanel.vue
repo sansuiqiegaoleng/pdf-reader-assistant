@@ -37,12 +37,11 @@ const showHistory = computed(() => !props.thread || browsing.value);
 const navigation = ref(null);
 const scroll = ref(null);
 const textarea = ref(null);
-const voiceStatus = useVoiceQuestion({
+const { status: voiceStatus, active: recording } = useVoiceQuestion({
   textarea, question,
   disabled: computed(() => locked.value || showHistory.value || !!(props.thread?.draft && !props.thread.draft.image)),
   thread: () => props.thread,
   draft: () => props.thread?.draft,
-  submit: () => emit("submit"),
 });
 let resizeObserver;
 
@@ -84,14 +83,14 @@ const composerHint = computed(() => {
   const send = shortcutLabel("send");
   const newline = shortcutLabel("newline");
   const voice = shortcutLabel("voice");
-  return [voice && "按住 " + voice + " 说话，松开发送", send && send + " 发送", newline && newline + " 换行"].filter(Boolean).join(" · ");
+  return [voice && "按住 " + voice + " 说话，松开可编辑", send && send + " 发送", newline && newline + " 换行"].filter(Boolean).join(" · ");
 });
 
 function handleQuestionKey(event) {
   if (event.isComposing || event.keyCode === 229) return;
   if (matches("send", event)) {
     event.preventDefault();
-    emit("submit");
+    if (!recording.value) emit("submit");
   } else if (matches("newline", event) && event.key !== "Enter") {
     event.preventDefault();
     const field = event.target;
@@ -201,7 +200,7 @@ defineExpose({ focus, scrollDown });
 
     <div v-show="!showHistory" class="chat-footer">
       <div v-if="voiceStatus" class="voice-status" role="status">{{ voiceStatus }}</div>
-      <form id="chat-form" class="composer" @submit.prevent="emit('submit')">
+      <form id="chat-form" class="composer" @submit.prevent="!recording && emit('submit')">
         <div v-if="thread?.draft" id="draft-selection" class="draft-selection">
           <img v-if="thread.draft.image" id="draft-image" :src="thread.draft.image" alt="">
           <span id="draft-label" class="selection-document" :title="thread.documentName">
@@ -218,7 +217,7 @@ defineExpose({ focus, scrollDown });
             :placeholder="busy ? '正在生成回答…' : !ready ? '正在加载文档…' : thread.draft ? '可补充提示词…' : '输入问题或框选内容…'"
             @keydown="handleQuestionKey"></textarea>
           <button v-if="!busy" id="send-button" type="submit" class="send" aria-label="发送到 DeepSeek" title="发送到 DeepSeek"
-            :disabled="locked || (thread?.draft ? !thread.draft.image : !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>
+            :disabled="locked || recording || (thread?.draft ? !thread.draft.image : !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>
           <button v-else-if="!thread?.executing" id="stop-button" type="button" class="send" aria-label="停止回答" title="停止回答" @click="emit('stop')">
             <svg class="icon"><use href="#i-stop"/></svg>
           </button>

@@ -10,6 +10,7 @@ import httpx
 from pydantic import ValidationError
 
 from deepseek import SelectionRequest, TranslationRequest, request_response
+import speech
 
 MAX_BODY = 10 * 1024 * 1024
 BEARER = re.compile(r"Bearer ([!-~]{1,300})\Z")
@@ -55,6 +56,30 @@ async def health(request: Request):
         return error(403, "请求来源无效。")
     configured = bool(request.app.state.api_key)
     return Response(status_code=200, headers={"X-Reader-Key-Configured": str(configured).lower()})
+
+
+@app.post("/internal/transcribe")
+async def transcribe(request: Request):
+    if not authorized(request):
+        return error(403, "请求来源无效。")
+    if request.headers.get("content-type") != "application/octet-stream":
+        return error(415, "录音格式不正确。")
+    pcm = bytearray()
+    async for chunk in request.stream():
+        if len(pcm) + len(chunk) > speech.MAX_BYTES:
+            return error(413, "录音过长，请分段说话。")
+        pcm.extend(chunk)
+    try:
+        text = await asyncio.to_thread(speech.transcribe, pcm)
+    except FileNotFoundError:
+        return error(503, "请先运行 python model-service/speech.py 安装语音模型。")
+    except ImportError:
+        return error(503, "请安装 model-service/requirements.txt 中的语音识别依赖。")
+    except RuntimeError:
+        return error(503, "本机语音模型运行失败。")
+    if not text:
+        return error(422, "没有听清，请按住再说一次。")
+    return {"text": text}
 
 
 @app.post("/internal/answer")

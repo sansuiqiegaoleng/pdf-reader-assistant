@@ -38,6 +38,24 @@ class ReaderApi {
                 "modelAvailable", status.ready()));
     }
 
+    @PostMapping(value = "/transcribe", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    ResponseEntity<byte[]> transcribe(HttpServletRequest request) throws IOException {
+        if (!("http://" + request.getHeader("Host")).equals(request.getHeader("Origin"))) {
+            return ResponseEntity.status(403).build();
+        }
+        int limit = 16000 * 2 * 31;
+        byte[] pcm = request.getInputStream().readNBytes(limit + 1);
+        if (pcm.length > limit) return ResponseEntity.status(413).build();
+        try {
+            var reply = model.transcribe(pcm);
+            return ResponseEntity.status(reply.statusCode()).contentType(JSON_UTF8)
+                    .cacheControl(CacheControl.noStore()).body(reply.body());
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return ResponseEntity.status(503).build();
+        }
+    }
+
     @PostMapping("/answer")
     ResponseEntity<StreamingResponseBody> answer(HttpServletRequest request) {
         return stream(request, "/internal/answer");

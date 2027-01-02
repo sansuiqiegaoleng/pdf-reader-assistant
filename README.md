@@ -21,6 +21,12 @@ python3 -m pip install -r model-service/requirements.txt
 mvn -f backend/pom.xml -DskipFrontend spring-boot:run
 ~~~
 
+## 本机语音输入
+
+安装 Python 依赖后，在项目根目录运行一次 `python model-service/speech.py`（Windows 项目虚拟环境可用 `.\.venv\Scripts\python.exe model-service/speech.py`）。脚本从 [Hugging Face](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) 下载约 239 MB 的模型和词表，校验后保存在用户目录的 `.cache/pdf-reader/sensevoice-20240717`。
+
+打开文档，在阅读区或空白提问框按住 **V**，看到“正在听”后说话。松开或录满 30 秒后，[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 在本机使用 [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) 转写中文。录音和识别期间可按 **Esc** 取消。识别结果会追加到提问框，可编辑后按 **Enter** 或点发送。音频仅在本机内存中处理，发送前不会将转写文字交给 Agent。
+
 ## 架构
 
 | 目录 | 负责的功能 |

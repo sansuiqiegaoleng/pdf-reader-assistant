@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class ReaderRuntime implements AutoCloseable {
-    private static final List<String> MODEL_FILES = List.of("app.py", "deepseek.py", "managed.py", "requirements.txt");
+    private static final List<String> MODEL_FILES = List.of("app.py", "deepseek.py", "managed.py", "speech.py", "requirements.txt");
     private final LocalProcesses processes = new LocalProcesses();
     private final AtomicBoolean closing = new AtomicBoolean();
     private Path runtimeDirectory;

@@ -56,6 +56,13 @@ class ModelGateway {
         return client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
     }
 
+    HttpResponse<byte[]> transcribe(byte[] pcm) throws IOException, InterruptedException {
+        var request = request("/internal/transcribe", Duration.ofSeconds(45))
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(pcm)).build();
+        return client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
     private HttpRequest.Builder request(String path, Duration timeout) {
         return HttpRequest.newBuilder(base.resolve(path)).timeout(timeout)
                 .header("X-Reader-Internal-Token", token);
