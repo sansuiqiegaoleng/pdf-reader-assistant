@@ -318,10 +318,12 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
         result.output = renumber(result.output);
         if (name === "拟批注") {
           workspace();
-          if (!result.incomplete && window.confirm("将以下批注写入第 " + page + " 页？\n\n" + result.output)) {
-            result = await saveNote(tools.writeNote, active, page, result.output, anchor);
+          const review = result.incomplete ? null : await tools.reviewNote(active, page, result.output, signal);
+          workspace();
+          if (review?.action === "save") {
+            result = await saveNote(tools.writeNote, active, page, review.content, anchor, review.style);
           } else {
-            result.output = "批注草稿（尚未写入）\n\n" + result.output;
+            result.output = "批注草稿（尚未写入）\n\n" + (review?.content || result.output);
             result.stop = true;
           }
         }

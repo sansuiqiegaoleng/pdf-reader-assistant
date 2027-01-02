@@ -57,7 +57,7 @@ function drawInk(marker, item, viewport, geometry) {
 }
 
 export class PdfNotes {
-  constructor({ reader, floating, showReader, onRegistered }) {
+  constructor({ reader, floating, showReader, onRegistered, noteBox }) {
     const $ = this.element = (part) => reader.element(part)
       ?? floating.querySelector(`[data-part="${part}"]`);
     this.events = new AbortController();
@@ -66,6 +66,7 @@ export class PdfNotes {
     this.reader = reader;
     this.showReader = showReader;
     this.layer = $("annotation-layer");
+    this.noteBox = noteBox;
     this.dialog = $("note-dialog");
     this.text = $("note-text");
     this.inline = $("inline-text-editor");
@@ -375,19 +376,19 @@ export class PdfNotes {
     }
   }
 
-  async addAgentNote(documentId, page, content, anchor) {
+  async addAgentNote(documentId, page, content, anchor, style) {
     const current = this.current;
     if (!current?.ready || current.id !== documentId || page > current.pdf.numPages ||
         !content.trim() || content.length > 4000) throw new Error("无法添加批注，请检查文档、页码和内容（最多 4000 字）。");
     const existing = [...current.items.values()].filter(item => item.page === page && item.kind === "note");
     const viewport = this.reader.baseViewport;
     const position = viewport && this.reader.pageNumber === page
-      ? placeNote(content, anchor, viewport, this.layer, this.reader.textLayer, existing)
+      ? placeNote(content, anchor, viewport, this.layer, this.reader.textLayer, existing, style)
       : { x: anchor?.x ?? .06, y: anchor?.y ?? .06 };
     const id = crypto.randomUUID();
     const saved = await this.change(current, {
       id, kind: "note", page, content, updated: Date.now(),
-      ...position,
+      ...style, ...position,
     }, false);
     if (!saved) return false;
     if (this.current === current && this.reader.pageNumber === page) {
@@ -659,6 +660,7 @@ export class PdfNotes {
     const bounds = marker.getBoundingClientRect();
     this.move = {
       current, item, marker, layer, bounds, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY,
+      resizing: event.target.classList.contains("note-resize"),
       dx: 0, dy: 0, moved: false, renderSequence: this.reader.renderSequence,
       x: item.kind === "ink" ? item.x : parseFloat(marker.style.left) / 100,
       y: item.kind === "ink" ? item.y : parseFloat(marker.style.top) / 100,
@@ -680,6 +682,15 @@ export class PdfNotes {
       marker.classList.add("moving");
     }
     const currentLayer = this.layer.getBoundingClientRect();
+    if (move.resizing) {
+      const boxWidth = clamp((bounds.width + dx + layer.left - currentLayer.left) / layer.width, .15, Math.min(.92, .98 - move.x));
+      const viewport = this.reader.baseViewport;
+      const layout = annotationTextLayout(inlineNote({ ...item, boxWidth }), viewport);
+      move.boxWidth = boxWidth;
+      positionText(marker, layout, viewport, this.reader.scale);
+      marker.firstChild.textContent = layout.lines.join("\n");
+      return;
+    }
     move.dx = clamp(dx + layer.left - currentLayer.left,
       Math.min(0, layer.left + margin - bounds.left), Math.max(0, layer.right - margin - bounds.right));
     move.dy = clamp(dy + layer.top - currentLayer.top,
@@ -693,7 +704,12 @@ export class PdfNotes {
     this.moveMarker(event);
     this.cancelMove();
     const { current, item, layer, dx, dy } = move;
-    if (!move.moved || Math.hypot(dx, dy) < .01 || current !== this.current || item.page !== this.reader.pageNumber) return;
+    if (!move.moved || current !== this.current || item.page !== this.reader.pageNumber) return;
+    if (move.resizing) {
+      void this.change(current, { ...item, boxWidth: move.boxWidth, updated: Date.now() }, false, { checkRevision: true });
+      return;
+    }
+    if (Math.hypot(dx, dy) < .01) return;
     this.finishInline(true);
     const updated = {
       ...item,
@@ -709,12 +725,12 @@ export class PdfNotes {
 
   cancelMove(repaint = true) {
     if (!this.move) return;
-    const { marker, pointerId, repaintPending } = this.move;
+    const { marker, pointerId, repaintPending, resizing } = this.move;
     this.move = undefined;
     marker.style.translate = "";
     marker.classList.remove("moving");
     if (marker.hasPointerCapture(pointerId)) marker.releasePointerCapture(pointerId);
-    if (repaint && repaintPending) requestAnimationFrame(() => this.paintPage());
+    if (repaint && (repaintPending || resizing)) requestAnimationFrame(() => this.paintPage());
   }
 
   updateInline() {
@@ -753,6 +769,10 @@ export class PdfNotes {
     }
     this.inlineRequest++;
     this.finishInline(true);
+    if (annotation.kind === "note") {
+      void this.editNoteBox(annotation);
+      return;
+    }
     this.editing = annotation;
     const existing = this.current.items.has(annotation.id);
     this.element("note-heading").textContent = (existing ? "编辑" : "添加") + annotationLabel(annotation.kind);
@@ -764,6 +784,18 @@ export class PdfNotes {
     this.dialog.showModal();
     this.paintPage();
     this.text.focus();
+  }
+
+  async editNoteBox(annotation) {
+    const current = this.current;
+    const review = await this.noteBox.open(annotation, this.events.signal);
+    if (this.current !== current || review.action === "cancel") return;
+    if (revisionOf(current.items.get(annotation.id)) !== revisionOf(annotation)) {
+      this.reader.notice("这条批注已更新，请重新打开后编辑。");
+      return;
+    }
+    await this.change(current, { ...annotation, ...review.style, content: review.content, updated: Date.now() },
+      review.action === "delete", { checkRevision: true });
   }
 
   updateEditor() {
@@ -868,7 +900,12 @@ export class PdfNotes {
         const layout = annotationTextLayout(note, viewport);
         positionText(marker, layout, viewport, this.reader.scale);
         marker.style.color = note.color;
-        marker.textContent = layout.lines.join("\n");
+        marker.dataset.shape = note.shape;
+        marker.style.setProperty("--note-scale", this.reader.scale);
+        const handle = document.createElement("span");
+        handle.className = "note-resize";
+        handle.title = "拖动调整批注框宽度";
+        marker.append(document.createTextNode(layout.lines.join("\n")), handle);
       }
       const description = item.content ? item.content.slice(0, 120) : annotationLabel(item.kind);
       marker.setAttribute("aria-label", description);

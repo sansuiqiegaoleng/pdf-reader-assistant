@@ -173,8 +173,9 @@ export async function localSkill(skill, { workspace, navigate, writeNote }, draf
   return null;
 }
 
-export async function saveNote(writeNote, id, page, content, draft) {
+export async function saveNote(writeNote, id, page, content, draft, style) {
   if (!content || content.length > 4000) throw new Error("请输入 1 到 4000 字的批注。");
-  const saved = await writeNote(id, page, content, draft?.page === page ? draft.anchor : undefined);
+  const anchor = draft?.page === page ? draft.anchor : undefined;
+  const saved = await writeNote(id, page, content, anchor, style);
   return { output: (saved ? "已在第 " + page + " 页添加正文批注。" : "便签尚未保存，请在文档底部重试保存。") + "\n\n" + content };
 }

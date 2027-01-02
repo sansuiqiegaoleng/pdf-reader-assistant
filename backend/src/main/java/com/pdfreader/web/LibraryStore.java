@@ -396,7 +396,7 @@ class LibraryStore {
     }
 
     record Annotation(String id, String kind, int page, double x, double y, Double width, Double height,
-                      Double boxWidth, String content, long updated, String revision, String color, Integer fontSize,
+                      Double boxWidth, String shape, String content, long updated, String revision, String color, Integer fontSize,
                       Integer inkWidth, List<InkPoint> inkPoints) {
         static boolean validId(String id) {
             return id != null && id.matches("[a-fA-F0-9-]{36}");
@@ -410,7 +410,8 @@ class LibraryStore {
                     && (boxWidth == null || normalized(boxWidth)) && content != null && content.length() <= 4000
                     && updated >= 0 && (revision == null || validId(revision))
                     && (color == null || color.matches("#[0-9a-fA-F]{6}"))
-                    && (fontSize == null || (kind.equals("text")
+                    && (shape == null || (kind.equals("note") && List.of("plain", "rectangle", "rounded", "bar").contains(shape)))
+                    && (fontSize == null || ((kind.equals("text") || kind.equals("note"))
                     && List.of(10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48).contains(fontSize)))
                     && validInk();
         }

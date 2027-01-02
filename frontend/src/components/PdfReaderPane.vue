@@ -1,6 +1,7 @@
 <script setup>
 import { shortcutLabel, shortcuts } from "../shortcuts.mjs";
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
+import NoteBoxDialog from "./NoteBoxDialog.vue";
 import AnnotationDialog from "./AnnotationDialog.vue";
 import AnswerBody from "./AnswerBody.vue";
 import { inkWidths } from "../pdf/annotation-ink.mjs";
@@ -16,6 +17,7 @@ const emit = defineEmits([
 ]);
 const root = ref(null);
 const continuous = ref(false);
+const noteBox = ref(null);
 const floating = ref(null);
 const frameId = useId();
 const translationId = useId();
@@ -84,6 +86,7 @@ onMounted(() => {
   notes = new PdfNotes({
     reader,
     floating: floating.value,
+    noteBox: noteBox.value,
     showReader: () => {
       emit("show-reader");
       return nextTick();
@@ -220,7 +223,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <Teleport to="body">
-      <div ref="floating"><AnnotationDialog/></div>
+      <div ref="floating"><AnnotationDialog/><NoteBoxDialog ref="noteBox"/></div>
     </Teleport>
   </article>
 </template>

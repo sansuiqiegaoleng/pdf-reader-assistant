@@ -30,7 +30,7 @@ test("literal note commands use the selection anchor only on the selected page",
   const draft = { page: 2, anchor: { x: .5, y: .6 } };
   await localSkill(parseSkill("/批注 复习这里"), tools, draft);
   await localSkill(parseSkill("/批注 第 3 页：注意单位"), tools, draft);
-  assert.deepEqual(calls, [["file", 2, "复习这里", draft.anchor], ["file", 3, "注意单位", undefined]]);
+  assert.deepEqual(calls, [["file", 2, "复习这里", draft.anchor, undefined], ["file", 3, "注意单位", undefined, undefined]]);
   assert.deepEqual(noteRequest("第 4 页：A：B", 2), { page: 4, content: "A：B" });
   assert.equal(parseSkill("/拟批注 关于本文结论").name, "拟批注");
 });

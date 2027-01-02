@@ -10,6 +10,14 @@ function renderText(viewport, item) {
   const painter = canvas.getContext("2d");
   painter.scale(canvas.width / box.width, canvas.height / box.height);
   painter.fillStyle = item.color ?? annotationColors.text;
+  if (item.shape === "bar") {
+    painter.fillRect(0, 0, 2.5, box.height);
+  } else if (item.shape === "rounded" || item.shape === "rectangle") {
+    painter.strokeStyle = painter.fillStyle;
+    painter.beginPath();
+    painter.roundRect(.5, .5, box.width - 1, box.height - 1, item.shape === "rounded" ? 6.5 : 0);
+    painter.stroke();
+  }
   painter.font = "600 " + box.fontSize + "px " + annotationFont;
   painter.textBaseline = "middle";
   for (const [index, line] of box.lines.entries()) {

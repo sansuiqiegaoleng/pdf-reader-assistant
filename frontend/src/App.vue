@@ -58,11 +58,15 @@ const {
   }),
   navigate: navigateOpen,
   openSource,
-  writeNote: async (id, page, content, anchor) => {
+  reviewNote: (id, page, content, signal) => {
+    if (activeDocument.value?.libraryId !== id) throw new Error("文件已切换，已取消批注。");
+    return panes.get(activeId.value).notes.noteBox.open({ page, content }, signal);
+  },
+  writeNote: async (id, page, content, anchor, style) => {
     if (activeDocument.value?.libraryId !== id) throw new Error("文件已切换，请返回原文档后再添加批注。");
     const pane = panes.get(activeId.value);
     await navigateOpen(id, page);
-    return pane.notes.addAgentNote(id, page, content, anchor);
+    return pane.notes.addAgentNote(id, page, content, anchor, style);
   },
 });
 

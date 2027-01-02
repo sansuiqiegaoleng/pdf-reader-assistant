@@ -33,6 +33,11 @@ class ChatRequestTest(unittest.TestCase):
     def test_annotation_draft_does_not_claim_a_write(self):
         body = SelectionRequest(skill="拟批注", prompt="总结", history=[]).upstream_body()
         self.assertIn("不要声称已经写入", body["instructions"])
+        self.assertIn("默认一句话", body["instructions"])
+        self.assertIn("80 字", body["instructions"])
+        self.assertIn("不用标题", body["instructions"])
+        self.assertNotIn("使用 Markdown", body["instructions"])
+        self.assertIn("不使用 LaTeX", body["instructions"])
 
     def test_evidence_skills_keep_retrieved_text_separate(self):
         for skill, requirement in (("精读", "限制"), ("核证", "反证")):

@@ -48,17 +48,18 @@ export function annotationTextLayout(item, viewport, { editing = false } = {}) {
 }
 
 // Keep stored note identities editable, including older sticky notes. The reader
-// and the PDF exporter use identical gray FreeText geometry.
+// and the PDF exporter use identical FreeText geometry.
 export function inlineNote(item) {
   const boxWidth = item.boxWidth ?? .36;
-  return { ...item, kind: "text", color: annotationColors.text, fontSize: defaultAnnotationFontSize, boxWidth,
+  return { ...item, kind: "text", color: item.color ?? annotationColors.text,
+    fontSize: item.fontSize ?? defaultAnnotationFontSize, shape: item.shape ?? "plain", boxWidth,
     x: Math.max(.04, Math.min(item.x, .98 - boxWidth)) };
 }
 
-export function placeNote(content, anchor, viewport, layer, textLayer, items) {
+export function placeNote(content, anchor, viewport, layer, textLayer, items, style = {}) {
   const width = viewport.width, height = viewport.height;
-  const boxWidth = content.length > 100 ? .52 : .36;
-  const initial = inlineNote({ content, x: anchor?.x ?? .06, y: anchor?.y ?? .06, boxWidth });
+  const boxWidth = style.boxWidth ?? (content.length > 100 ? .52 : .36);
+  const initial = inlineNote({ ...style, content, x: anchor?.x ?? .06, y: anchor?.y ?? .06, boxWidth });
   const box = annotationTextLayout(initial, viewport);
   const reserved = items.map(item => annotationTextLayout(inlineNote(item), viewport));
   const bounds = layer.getBoundingClientRect();
