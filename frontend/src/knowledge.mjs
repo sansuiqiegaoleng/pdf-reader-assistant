@@ -122,7 +122,13 @@ export function normalizeVector(values) {
   return Float32Array.from(values, value => value / norm);
 }
 
-async function embed(input, signal, retry = true) {
+// Sanitize only the model input, including old cached chunks sliced inside a surrogate pair.
+function cleanInput(text) {
+  return text.replace(/[\p{Cc}\p{Cs}]/gu, " ").trim();
+}
+
+async function embed(input, signal, retry = true, rejected) {
+  signal.throwIfAborted();
   const response = await fetch("/api/embeddings", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input }), signal,
@@ -131,15 +137,28 @@ async function embed(input, signal, retry = true) {
     if (retry && [429, 502, 504].includes(response.status)) {
       await new Promise(resolve => setTimeout(resolve, response.status === 429 ? 1500 : 500));
       signal.throwIfAborted();
-      return embed(input, signal, false);
+      return embed(input, signal, false, rejected);
     }
-    if (input.length > 1 && [400, 413, 422].includes(response.status)) {
+    const { error, perInput } = await response.json().catch(() => ({}));
+    const failure = new Error(error || "向量请求失败 HTTP " + response.status);
+    if (!(perInput ?? [400, 413, 422].includes(response.status))) throw failure;
+    if (input.length > 1) {
       const mid = Math.ceil(input.length / 2);
-      const left = await embed(input.slice(0, mid), signal);
-      return left.concat(await embed(input.slice(mid), signal));
+      const left = await embed(input.slice(0, mid), signal, true, rejected);
+      return left.concat(await embed(input.slice(mid), signal, true, rejected));
     }
-    const { error } = await response.json().catch(() => ({}));
-    throw new Error(error || "向量请求失败 HTTP " + response.status);
+    const text = input[0];
+    if (text.length > 256 && (response.status === 413 || /too long|context length|token limit|maximum length|超长|长度超/i.test(error))) {
+      const chars = Array.from(text);
+      const mid = Math.ceil(chars.length / 2);
+      const [left] = await embed([chars.slice(0, mid).join("")], signal, true, rejected);
+      const [right] = await embed([chars.slice(mid).join("")], signal, true, rejected);
+      if (!left || !right) return [null];
+      return [normalizeVector(Array.from(left, (value, i) => value + right[i]))];
+    }
+    if (!rejected) throw failure;
+    rejected(failure);
+    return [null];
   }
   const data = await response.json();
   if (!Array.isArray(data) || data.length !== input.length) throw new Error("向量数量不匹配");
@@ -162,7 +181,15 @@ export function cosine(query, vector) {
 // indexing can resume without re-embedding the entire library.
 async function semanticRank(rows, query, signal, progress) {
   signal.throwIfAborted();
-  const [question] = await embed([query], signal);
+  let question;
+  try {
+    [question] = await embed([cleanInput(query)], signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Error("问题向量生成失败 · " + error.message);
+  }
+  const failed = [];
+  let diagnostic = "";
   const scores = [];
   for (let i = 0; i < rows.length;) {
     signal.throwIfAborted();
@@ -172,23 +199,56 @@ async function semanticRank(rows, query, signal, progress) {
     const key = modelKey + first.id + ":" + first.offset;
     const batch = rows.slice(i, end);
     let vectors = await cache("readonly", store => store.get(key)).catch(() => null);
-    if (vectors?.length !== batch.length || vectors.some(v => v?.length !== question.length)) {
-      progress?.("正在生成知识库向量 · " + i + " / " + rows.length);
-      vectors = await embed(batch.map(row => row.passage), signal);
-      await cache("readwrite", store => store.put(vectors, key)).catch(() => {});
+    if (vectors?.length !== batch.length) vectors = Array(batch.length).fill(null);
+    const missing = [];
+    const texts = [];
+    for (const [j, row] of batch.entries()) {
+      if (vectors[j]?.length === question.length) continue;
+      vectors[j] = null;
+      const text = cleanInput(row.passage);
+      if (text) {
+        missing.push(j);
+        texts.push(text);
+      }
     }
-    batch.forEach((row, j) => scores.push({ ...row, score: cosine(question, vectors[j]) }));
+    if (texts.length) {
+      progress?.("正在生成知识库向量 · " + i + " / " + rows.length);
+      let reason = "";
+      const fresh = await embed(texts, signal, true, error => { reason ||= error.message; });
+      fresh.forEach((v, j) => { vectors[missing[j]] = v; });
+      // Reuse successful vectors and only retry missing entries on the next search.
+      if (fresh.some(Boolean)) await cache("readwrite", store => store.put(vectors, key)).catch(() => {});
+      if (reason) {
+        const row = batch[missing[fresh.indexOf(null)]];
+        diagnostic ||= (row.source || "资料") + " · 片段 " + (row.offset + 1) + " · " + reason;
+      }
+    }
+    batch.forEach((row, j) => {
+      if (vectors[j]) scores.push({ ...row, score: cosine(question, vectors[j]) });
+      else failed.push(row);
+    });
+    // Bound requests if a provider rejects every text despite accepting the query.
+    if (!scores.length && failed.length >= 8 && diagnostic) throw new Error(diagnostic);
     i = end;
   }
-  return scores.sort((a, b) => b.score - a.score).slice(0, 5);
+  if (!scores.length) throw new Error(diagnostic || "没有有效文本");
+  const hits = scores.sort((a, b) => b.score - a.score).slice(0, 5);
+  let method = "Qwen3-VL 语义检索";
+  if (failed.length) {
+    const local = rank(failed, query);
+    // Keep one matching local result without comparing sparse and dense scores.
+    if (local.length) hits.splice(Math.min(4, hits.length), 1, local[0]);
+    method += " · " + failed.length + " 个片段改用关键词检索 · " + (diagnostic || "清理后为空");
+  }
+  return { hits, method };
 }
 
 export async function searchRows(rows, query, signal, progress) {
   if (!rows.length) return { hits: [], method: "无可检索文字" };
   try {
-    const hits = await semanticRank(rows, query, signal, progress);
+    const result = await semanticRank(rows, query, signal, progress);
     signal.throwIfAborted();
-    return { hits, method: "Qwen3-VL 语义检索" };
+    return result;
   } catch (error) {
     signal.throwIfAborted();
     return { hits: rank(rows, query), method: (error.message || "向量请求失败") + "，已回退到本地关键词检索" };

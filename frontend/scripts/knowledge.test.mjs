@@ -71,3 +71,42 @@ test("embedding provider diagnostics survive fallback and oversized batches spli
   });
   assert.equal((await searchRows(rows, "query", controller.signal)).hits[0].passage, "second");
 });
+
+test("one rejected chunk retains semantic ranking and a page-specific diagnostic", async t => {
+  const rows = ["交通工具", "car example", "火车"].map((text, offset) => ({
+    ...chunks(text, offset + 1)[0], id: "a", offset, source: "Test.pdf · 第 " + (offset + 1) + " 页",
+  }));
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const { input } = JSON.parse(options.body);
+    if (input.includes("car example")) return Response.json({ perInput: true, error: "HTTP 400 · 12345" }, { status: 400 });
+    return Response.json(input.map(text => text === "火车" ? [0, 1] : [1, 0]));
+  });
+  const { hits, method } = await searchRows(rows, "car", new AbortController().signal);
+  assert.match(method, /语义检索.*1 个片段.*Test.pdf · 第 2 页.*12345/);
+  assert.deepEqual(hits.map(hit => hit.page), [1, 3, 2]);
+});
+
+test("query rejection identifies the stage and global errors do not fan out", async t => {
+  const rows = chunks("word ".repeat(600), 2);
+  const call = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ error: "HTTP 400 · 20012", perInput: false }, { status: 400 }));
+  const { method } = await searchRows(rows, "word", new AbortController().signal);
+  assert.match(method, /问题向量生成失败.*20012.*回退/);
+  assert.equal(call.mock.callCount(), 1);
+});
+
+test("long individual inputs split safely and cached broken surrogates are cleaned", async t => {
+  const rows = chunks("文本\0😀\ud800".repeat(65), 1);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const { input } = JSON.parse(options.body);
+    calls.push(input[0]);
+    if (input[0].length > 256) return Response.json({ error: "too long" }, { status: 400 });
+    return Response.json([[1, 0]]);
+  });
+  const { method } = await searchRows(rows, "text", new AbortController().signal);
+  assert.match(method, /语义检索/);
+  assert.equal(calls.length, 4);
+  assert(calls.every(text => !/[\p{Cc}\p{Cs}]/u.test(text)));
+  assert.equal(calls.slice(2).join(""), calls[1]);
+});

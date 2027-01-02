@@ -62,7 +62,7 @@ class EmbeddingApi {
         }
         if (query.input == null || query.input.isEmpty() || query.input.size() > 8
                 || query.input.stream().anyMatch(text -> text == null || text.isBlank() || text.length() > 6000)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            return failure(400, "本地输入校验失败，每次需要 1 到 8 条非空文本，每条最多 6000 字符");
         }
         var token = key();
         if (token.isBlank()) return failure(503, "未配置 SILICONFLOW_API_KEY");
@@ -81,7 +81,8 @@ class EmbeddingApi {
         if (response.statusCode() != 200) {
             int status = response.statusCode();
             String reason = switch (status) {
-                case 400, 413, 422 -> "输入长度、格式或批量大小不符合要求";
+                case 400, 422 -> "服务拒绝请求";
+                case 413 -> "请求过大";
                 case 401 -> "密钥无效或已失效";
                 case 402 -> "账户余额不足";
                 case 403 -> "账户或模型访问受限";
@@ -89,8 +90,7 @@ class EmbeddingApi {
                 case 429 -> "请求限流";
                 default -> "上游服务异常";
             };
-            return failure(status >= 400 && status < 500 ? status : 502,
-                    "硅基流动 HTTP " + status + " · " + reason);
+            return upstreamFailure(response, reason, token);
         }
         Batch batch;
         try {
@@ -108,6 +108,30 @@ class EmbeddingApi {
             vectors[item.index] = item.embedding;
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(vectors);
+    }
+
+    // Return only diagnostic fields. Never relay the full response, request, or credentials.
+    private ResponseEntity<?> upstreamFailure(HttpResponse<byte[]> response, String reason, String token) {
+        int status = response.statusCode();
+        String code = "";
+        String message = "";
+        try {
+            var body = json.readTree(response.body());
+            var detail = body.path("error").isObject() ? body.path("error") : body;
+            code = detail.path("code").asString("");
+            message = detail.path("message").asString("").replace(token, "[已隐藏]")
+                    .replaceAll("(?i)(?:sk-|bearer\\s+)[a-z0-9._-]+", "[已隐藏]")
+                    .replaceAll("[\\p{Cntrl}\\s]+", " ").strip();
+        } catch (tools.jackson.core.JacksonException ignored) {
+            // A gateway may return an HTML error page.
+        }
+        if (!code.matches("[a-zA-Z0-9_-]{1,40}")) code = "";
+        if (message.length() > 180) message = message.substring(0, 180) + "…";
+        String diagnostic = "硅基流动 HTTP " + status + (code.isEmpty() ? "" : " · " + code)
+                + " · " + reason + (message.isBlank() ? "" : " · " + message);
+        boolean perInput = (status == 400 || status == 413 || status == 422) && !"20012".equals(code);
+        return ResponseEntity.status(status >= 400 && status < 500 ? status : 502)
+                .cacheControl(CacheControl.noStore()).body(Map.of("error", diagnostic, "perInput", perInput));
     }
 
     private ResponseEntity<?> failure(int status, String reason) {
