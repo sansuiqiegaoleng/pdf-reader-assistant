@@ -16,17 +16,30 @@ export async function readAnswer(response, onText) {
   function handleEvent(block) {
     const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:"))
       .map((line) => line.slice(5).trimStart()).join("\n");
-    if (!data || data === "[DONE]") return;
+    if (!data || ended) return;
+    if (data === "[DONE]") {
+      ended = true;
+      return;
+    }
     const event = JSON.parse(data);
-    switch (event.type) {
+    const type = event.type || block.match(/^event:\s*([^\r\n]+)/m)?.[1].trim();
+    switch (type) {
       case "response.output_text.delta":
-        output += event.delta || "";
-        onText(output);
+        if (typeof event.delta === "string" && event.delta) {
+          output += event.delta;
+          onText(output);
+        }
+        break;
+      case "response.output_text.done":
+        if (!output && event.text) {
+          output = event.text;
+          onText(output);
+        }
         break;
       case "response.completed":
       case "response.incomplete":
         ended = true;
-        incomplete = event.type === "response.incomplete";
+        incomplete = type === "response.incomplete";
         if (!output.trim()) {
           output = (event.response?.output ?? []).filter((item) => item.type === "message")
             .flatMap((item) => item.content ?? []).filter((part) => part.type === "output_text")

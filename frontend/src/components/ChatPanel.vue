@@ -1,7 +1,7 @@
 <script setup>
 import { matches, shortcutLabel } from "../shortcuts.mjs";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { skills } from "../agent-skills.mjs";
+import { parseSkill, skills } from "../agent-skills.mjs";
 import ChatNavigation from "./ChatNavigation.vue";
 import AnswerBody from "./AnswerBody.vue";
 
@@ -21,7 +21,7 @@ const locked = computed(() => !props.ready || props.busy || props.thread?.saving
 const skillMenu = ref(null);
 
 function suggestedStep(message, i) {
-  if (!message.finished || !props.messages[i - 1]?.content.startsWith("/电脑 ")) return "";
+  if (!message.finished || parseSkill(props.messages[i - 1]?.content || "")?.name !== "电脑") return "";
   return message.content.trim().match(/(?:^|\n)(\/电脑 (?:点击|上滚|下滚) \d{1,3} \d{1,3})$/)?.[1] || "";
 }
 

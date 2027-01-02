@@ -57,6 +57,7 @@ const {
       .sort((a, b) => Number(b.id === activeDocument.value?.libraryId) - Number(a.id === activeDocument.value?.libraryId)),
   }),
   navigate: navigateOpen,
+  openSource,
   writeNote: async (id, page, content, anchor) => {
     if (activeDocument.value?.libraryId !== id) throw new Error("文件已切换，请返回原文档后再添加批注。");
     const pane = panes.get(activeId.value);

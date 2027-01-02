@@ -1,4 +1,4 @@
-import { captureScreen, localSkill, parseSkill, saveNote } from "./agent-skills.mjs";
+import { captureScreen, citedSource, readingContext, routeQuestion, localSkill, parseSkill, saveNote } from "./agent-skills.mjs";
 import { documentChat, loadLibrary } from "./pdf/library.mjs";
 import { index, retrieve, warmLibrary } from "./knowledge.mjs";
 import { computed, onUnmounted, reactive, ref } from "vue";
@@ -194,7 +194,22 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     const draft = session.draft;
     const prompt = session.question.trim();
     if (thread.value !== session || session.controller || session.saving || (draft ? !draft.image : !prompt)) return;
-    const skill = parseSkill(prompt);
+    const recent = session.messages.slice(-24);
+    const history = readingContext(recent);
+    const { skill: matched, query, contextual } = routeQuestion(prompt, history);
+    const disabledResearch = session.scope === "off" && !prompt.startsWith("/") && ["精读", "核证"].includes(matched?.name);
+    const skill = disabledResearch ? null : matched;
+    if (skill?.name === "来源") {
+      try {
+        const source = citedSource(session.messages, skill.value);
+        session.question = "";
+        session.error = null;
+        await tools.openSource(source);
+      } catch (error) {
+        showError(session, error.message);
+      }
+      return;
+    }
     const step = skill?.name === "电脑" && /^(点击|上滚|下滚)\s+\d/.test(skill.value);
     const screen = skill?.name === "浏览器" || (skill?.name === "电脑" && !step);
     const research = ["精读", "核证"].includes(skill?.name);
@@ -215,7 +230,10 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     if (screen && !window.confirm("请选择不含敏感信息的画面。将向 DeepSeek 发送单帧截图和本次问题，截图不存入对话。")) return;
     const workspace = tools.workspace();
     if (skill && workspace.active !== session.id) return showError(session, "请等待文档加载完成。");
-    const notePage = draft?.page ?? workspace.page;
+    const notePage = skill?.page ?? draft?.page ?? workspace.page;
+    if (skill?.page != null && (notePage < 1 || notePage > workspace.total || (draft && draft.page !== notePage))) {
+      return showError(session, "请检查批注页码和选区是否一致，且页码在文档范围内。");
+    }
     session.error = session.draft = null;
     session.question = "";
     const controller = new AbortController();
@@ -226,15 +244,10 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     const user = { id: crypto.randomUUID(), role: "user", content: prompt || "请解释这处选区",
       image: draft?.image, page: draft?.page };
     const assistant = reactive({ id: crypto.randomUUID(), role: "assistant", content: "", finished: false });
-    const recent = session.messages.slice(-24);
     const selection = draft || recent.findLast(message => message.image && !parseSkill(message.content));
-    // Local commands, visited URLs and screen analyses stay out of later model requests.
-    const history = recent.filter((message, i) => !parseSkill(recent[i - i % 2].content))
-      .map(({ role, content }) => ({ role, content: content.slice(0, 6000) }));
     session.messages.push(user, assistant);
     scroll(true);
-    let renderTimer;
-    let latest = "";
+
     try {
       const local = skill && !needsModel ? await localSkill(skill, tools, draft, controller.signal) : null;
       if (step && !local) throw new Error("请输入动作和两个 0 到 999 之间的坐标。");
@@ -244,14 +257,15 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
         session.status = "已处理 · " + skill.name;
       } else {
         const screenImage = screen ? await captureScreen(skill.name, controller.signal) : null;
-        const query = skill?.value || prompt || session.documentName.replace(/\.[^.]+$/, "");
+        const searchText = query || skill?.value || session.documentName.replace(/\.[^.]+$/, "");
         if (!screen) {
           const scope = skill && skill.name !== "核证" && session.scope !== "off" ? "file" : session.scope;
-          const retrieved = await retrieve(session.id, scope, query, controller.signal,
+          const references = contextual && skill?.name === "核证" ? recent.at(-1)?.destinations : undefined;
+          const retrieved = await retrieve(session.id, scope, searchText, controller.signal,
             research ? undefined : skill ? notePage : draft?.page,
-            status => { session.status = status; }, skill?.name);
+            status => { session.status = status; }, skill?.name, references);
           if (research && !retrieved.hits.length) throw new Error("未检索到可用原文，请检查范围和文档文字层。");
-          hits = skill?.name === "拟批注" ? retrieved.hits.filter(hit => !hit.page || hit.page === notePage) : retrieved.hits;
+          hits = retrieved.hits;
           session.status = scope === "off" ? "已关闭知识库检索" :
             retrieved.method + " · 检索到 " + hits.length + " 个片段" + (retrieved.skipped ? " · " + retrieved.skipped + " 份资料未提取到文字" : "");
         }
@@ -266,15 +280,13 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
             globalPrompt: screen ? "" : globalPrompt.value,
             passages: hits.map(hit => hit.source + "\n" + hit.passage) }),
         });
+        const retrievalStatus = session.status;
         result = await readAnswer(response, (content) => {
-          latest = content;
-          renderTimer ??= setTimeout(() => {
-            renderTimer = undefined;
-            if (thread.value === session) scroll();
-            assistant.content = latest;
-          }, 75);
+          if (!assistant.content) session.status = (skill?.name || "阅读") + " · 正在回答…";
+          if (thread.value === session) scroll();
+          assistant.content = content;
         });
-        clearTimeout(renderTimer);
+        session.status = (skill?.name || "阅读") + " · " + retrievalStatus;
         if (skill?.name === "拟批注") {
           if (!result.incomplete && thread.value === session &&
               window.confirm("将以下批注写入第 " + notePage + " 页？\n\n" + result.output)) {
@@ -301,7 +313,6 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
         showError(session, text || "回答失败，请重试。", skill ? undefined : send);
       }
     } finally {
-      clearTimeout(renderTimer);
       session.controller = null;
       session.executing = false;
     }

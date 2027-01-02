@@ -192,7 +192,7 @@ export async function warmLibrary() {
   }
 }
 
-export async function retrieve(id, scope, query, signal, page, progress, skill) {
+export async function retrieve(id, scope, query, signal, page, progress, skill, references = []) {
   if (scope === "off") return { hits: [], skipped: 0 };
   const docs = inScope(await loadLibrary(signal), id, scope);
   const rows = [];
@@ -209,7 +209,16 @@ export async function retrieve(id, scope, query, signal, page, progress, skill) 
     }
   }
   // Include the selected page, or an opening passage for broad questions like “总结本文”.
-  const { hits, method } = await searchRows(rows, query, signal, progress);
+  const candidates = skill === "拟批注" ? current : rows;
+  const { hits, method } = await searchRows(candidates, query, signal, progress);
+  // Resolve references against freshly indexed rows inside the current scope.
+  if (skill === "核证" && !hits.length && references?.length) {
+    for (const { id, page } of references) {
+      const row = rows.find(row => row.id === id && (row.page || 1) === page);
+      if (row && !hits.includes(row)) hits.push(row);
+    }
+    if (hits.length) return { hits: hits.slice(0, 5), skipped, method: "回查上一条回答的来源页" };
+  }
   if (skill === "精读" && current.length) {
     const selected = [current[0], ...hits.slice(0, 2), current[Math.floor(current.length / 2)], current.at(-1), ...hits];
     const unique = selected.filter((row, i) => selected.findIndex(other => other.offset === row.offset) === i);
