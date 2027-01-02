@@ -8,6 +8,7 @@ import AnswerBody from "./AnswerBody.vue";
 const props = defineProps({
   resume: { type: Function, required: true },
   thread: Object,
+  ready: Boolean,
   folders: Object,
   busy: Boolean,
   messages: { type: Array, required: true },
@@ -16,7 +17,7 @@ const props = defineProps({
 });
 const question = defineModel({ type: String, required: true });
 const emit = defineEmits(["enter", "source", "submit", "stop", "remove", "jump", "manage", "refresh-folders"]);
-const locked = computed(() => props.busy || props.thread?.saving || props.thread?.unsaved || props.thread?.revision == null);
+const locked = computed(() => !props.ready || props.busy || props.thread?.saving || props.thread?.unsaved || props.thread?.revision == null);
 const skillMenu = ref(null);
 
 function suggestedStep(message, i) {
@@ -156,7 +157,7 @@ defineExpose({ focus, scrollDown });
     <div v-show="!showHistory" id="chat-scroll" ref="scroll" class="chat-scroll" tabindex="0" aria-label="对话记录">
       <div v-if="thread" id="conversation" class="conversation">
         <p v-if="!messages.length && !error" class="composer-note">
-          {{ thread.saving ? "正在加载对话…" : "直接提问或框选内容。发送时，相关资料片段和选区会交给 DeepSeek。" }}
+          {{ thread.saving ? "正在加载对话…" : "检索时，问题和范围内未缓存的文字片段会发送至硅基流动。相关片段和选区会交给 DeepSeek。" }}
         </p>
         <ol id="messages" class="messages">
           <li v-for="(message, i) in messages" :key="message.id" :class="'message-' + message.role">
@@ -201,7 +202,7 @@ defineExpose({ focus, scrollDown });
           <label class="sr-only" for="question">输入提示词或追问</label>
           <textarea id="question" ref="textarea" v-model="question" rows="1" maxlength="6000"
             :disabled="locked"
-            :placeholder="busy ? '正在生成回答…' : !thread ? '请先打开文件…' : thread.draft ? '可补充提示词…' : '输入问题或框选内容…'"
+            :placeholder="busy ? '正在生成回答…' : !ready ? '正在加载文档…' : thread.draft ? '可补充提示词…' : '输入问题或框选内容…'"
             @keydown="handleQuestionKey"></textarea>
           <button v-if="!busy" id="send-button" type="submit" class="send" aria-label="发送到 DeepSeek" title="发送到 DeepSeek"
             :disabled="locked || (thread?.draft ? !thread.draft.image : !question.trim())"><svg class="icon"><use href="#i-send"/></svg></button>

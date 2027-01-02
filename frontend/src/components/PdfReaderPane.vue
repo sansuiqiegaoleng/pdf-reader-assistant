@@ -113,6 +113,7 @@ onBeforeUnmount(() => {
         aria-pressed="false" :aria-keyshortcuts="shortcuts.ink.join(' ')" :title="['手写批注', shortcutLabel('ink')].join(' ')" disabled @click="reader.mode === 'ink' ? notes.exitMode() : notes.activate('ink')">
         <svg class="icon"><use href="#i-pen"/></svg>手写
       </button>
+      <button data-part="fold-notes" type="button" class="tool" hidden>折叠批注</button>
       <button data-part="export-notes" class="tool icon-only" aria-label="导出带批注的 PDF" title="导出带批注的 PDF" hidden disabled>
         <svg class="icon"><use href="#i-download"/></svg>
       </button>
@@ -198,7 +199,7 @@ onBeforeUnmount(() => {
             <details class="reader-help">
               <summary class="tool icon-only" title="隐私说明" aria-label="隐私说明"><svg class="icon"><use href="#i-lock"/></svg></summary>
               <div class="reader-help-panel">
-                <p>对话与截图保存在本机。提问时会向 DeepSeek 发送问题、近期对话、相关资料片段和最近的框选截图。翻译时发送选中的文字。</p>
+                <p>对话与截图保存在本机。向量检索会把查询和待索引文字发送至硅基流动。提问时会向 DeepSeek 发送问题、近期对话、相关资料片段和最近的框选截图。翻译时发送选中的文字。</p>
               </div>
             </details>
           </div>

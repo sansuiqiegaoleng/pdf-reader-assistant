@@ -46,3 +46,10 @@ test("external actions only accept explicit supported commands", () => {
   assert.equal(browserUrl(parseSkill("/打开 https://example.org")), "https://example.org/");
   assert.equal(new URL(browserUrl(parseSkill("/搜索 x & y"))).searchParams.get("q"), "x & y");
 });
+
+test("research commands are explicit, ordinary questions still work", () => {
+  assert.equal(parseSkill("/精读").name, "精读");
+  assert.equal(parseSkill("精读这篇论文").name, "精读");
+  assert.equal(parseSkill("核实一下：样本量超过千人").value, "样本量超过千人");
+  assert.equal(parseSkill("怎样精读论文？"), null);
+});

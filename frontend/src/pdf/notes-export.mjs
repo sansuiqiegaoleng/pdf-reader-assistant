@@ -1,4 +1,4 @@
-import { annotationColors, annotationFont, annotationTextLayout } from "./annotation-text.mjs";
+import { annotationColors, annotationFont, annotationTextLayout, inlineNote } from "./annotation-text.mjs";
 
 // Use the same fonts and text layout as the editor before handing off to the worker.
 function renderText(viewport, item) {
@@ -35,7 +35,8 @@ export async function writeAnnotations(file, pdfReader, items) {
       const page = await pdfReader.getPage(item.page);
       viewports.set(item.page, pageGeometry(page.getViewport({ scale: 1 })));
     }
-    annotations.push(item.kind === "text" ? renderText(viewports.get(item.page), item) : item);
+    const visible = item.kind === "note" ? inlineNote(item) : item;
+    annotations.push(visible.kind === "text" ? renderText(viewports.get(item.page), visible) : visible);
   }
   const job = { file, viewports, items: annotations, colors: annotationColors };
   async function encodeLocally() {

@@ -1,9 +1,11 @@
-import { index, rank } from "./knowledge.mjs";
+import { index, searchRows } from "./knowledge.mjs";
 
 // Only the current user's input enters this router. Model output and documents
 // never get parsed as commands.
 export const skills = [
   ["翻页", "/翻页 ", "输入页码或主题，在打开的文件中定位"],
+  ["精读", "/精读 ", "解析当前文档的问题、方法、证据与局限"],
+  ["核证", "/核证 ", "输入论断，在知识库中核对支持及反例"],
   ["批注", "/批注 ", "输入正文，或写「第 3 页：重点」"],
   ["拟批注", "/拟批注 ", "让模型起草，确认后写入当前页或框选处"],
   ["搜索", "/搜索 ", "在浏览器中搜索关键词"],
@@ -14,10 +16,13 @@ export const skills = [
 
 export function parseSkill(input) {
   const text = input.trim();
-  const command = text.match(/^\/(翻页|批注|拟批注|搜索|打开|浏览器|电脑)(?:\s+|[：:]|$)([\s\S]*)$/);
+  const command = text.match(/^\/(翻页|精读|核证|批注|拟批注|搜索|打开|浏览器|电脑)(?:\s+|[：:]|$)([\s\S]*)$/);
   if (command) return { name: command[1], value: command[2].trim() };
   const prefix = /^(?:请)?(?:帮我|给我|为我)?\s*/;
   const request = text.replace(prefix, "");
+  if (/^精读(?:这篇|本文|本篇|当前)/.test(request)) return { name: "精读", value: request };
+  const check = request.match(/^(?:核证|查证|核实)(?:一下)?[：:\s]*(.+)$/);
+  if (check) return { name: "核证", value: check[1] };
   const compose = request.match(/^(?:在(?:当前页|本页|这里|选区))?(?:添加|写|加|生成|拟)(?:一条|一个|个)?(?:关于)?(.+?)的?(?:批注|便签)[。！!]?$/);
   if (compose) return { name: "拟批注", value: compose[1] };
   const note = request.match(/^(?:在)?(第?\s*\d+\s*页|当前页|本页|这里|选区)?\s*(?:添加|写入|加上|写个|写一个|写一条|写|加个|加一条|加)?(?:批注|便签)[：:\s]+([\s\S]+)$/);
@@ -73,12 +78,13 @@ export async function locate(value, documents, signal) {
   for (const doc of documents) {
     const data = await index(doc).catch(() => []);
     signal.throwIfAborted();
-    for (const row of data) rows.push({ ...row, id: doc.id, page: row.page || 1, source: doc.name });
+    for (const [offset, row] of data.entries()) rows.push({ ...row, offset, id: doc.id, page: row.page || 1, source: doc.name });
   }
   const normalize = text => text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
   const exact = rows.find(row => normalize(row.passage).includes(normalize(query)));
   if (exact) return exact;
-  const best = rank(rows, query)[0];
+  const { hits } = await searchRows(rows, query, signal);
+  const best = hits[0];
   if (!best || best.score < .08) throw new Error("在打开的文档中未找到可靠匹配，请换用原文中的关键词或指定页码。");
   return best;
 }
@@ -163,5 +169,5 @@ export async function localSkill(skill, { workspace, navigate, writeNote }, draf
 export async function saveNote(writeNote, id, page, content, draft) {
   if (!content || content.length > 4000) throw new Error("请输入 1 到 4000 字的批注。");
   const saved = await writeNote(id, page, content, draft?.page === page ? draft.anchor : undefined);
-  return { output: (saved ? "已在第 " + page + " 页添加便签。" : "便签尚未保存，请在文档底部重试保存。") + "\n\n" + content };
+  return { output: (saved ? "已在第 " + page + " 页添加正文批注。" : "便签尚未保存，请在文档底部重试保存。") + "\n\n" + content };
 }

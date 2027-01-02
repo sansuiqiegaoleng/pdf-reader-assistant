@@ -387,9 +387,12 @@ body[data-resizing="pdf"] * { cursor: nwse-resize !important; }
 }
 .annotation-highlight { padding: 0; border-radius: 2px; background: #ffd85478; mix-blend-mode: multiply; }
 .annotation-highlight:focus-visible, .annotation-highlight:hover { outline: 2px solid #ae7012; outline-offset: -2px; }
-.annotation-note { z-index: 1; display: grid; place-items: center; width: 29px; height: 29px; padding: 0; transform: translate(-50%, -50%); border: 1px solid #edb449; border-radius: 8px; color: #674105; background: #ffe39b; box-shadow: 0 2px 5px #52330028; }
-.annotation-note .icon { width: 17px; height: 17px; }
-.annotation-note:hover { background: #ffd26b; }
+.annotation-note { z-index: 2; padding: 0; text-align: left; white-space: pre; background: #ffffffd9; font-weight: 600; border-radius: 2px; }
+.annotation-note:hover, .annotation-note:focus-visible { outline: 1px dashed #81858c; }
+.note-fold { position: absolute; z-index: 3; pointer-events: auto; transform: translateX(-92%); width: 17px; height: 17px; padding: 0; border-radius: 4px; border: 1px solid #d5d7da; background: #fafafa; color: #676a72; font: 13px/1 system-ui; }
+.note-fold:hover { background: var(--accent-pale); }
+.annotation-layer:is([data-mode="select"], [data-mode="ink"]) .note-fold { pointer-events: none; }
+[data-part="fold-notes"] { flex: none; font-size: .78rem; }
 .annotation-marker.located { outline: 2px solid #ba7909; outline-offset: 2px; }
 .note-dialog .note-location { display: inline-block; margin-top: 8px; color: var(--muted); font-size: .83rem; }
 .note-dialog label { margin-top: 11px; }
@@ -425,7 +428,7 @@ body[data-resizing="row"] * { cursor: row-resize !important; }
 .settings-divider { margin: 15px 0; border-top: 1px solid var(--line); }
 #prompt-description, #settings-description { margin: 6px 0; font-size: .8rem; }
 .undo-note { margin-inline-start: auto; }
-.annotation-text { z-index: 2; padding: 0; text-align: left; white-space: pre-wrap; color: #722a57; background: transparent; font-weight: 600; }
+.annotation-text { z-index: 2; padding: 0; text-align: left; white-space: pre-wrap; color: #686b72; background: transparent; font-weight: 600; }
 .annotation-text:hover, .annotation-text:focus-visible { outline: 1px dashed #a04e82; outline-offset: 2px; }
 .annotation-menu { position: fixed; z-index: 10; display: grid; min-width: 120px; padding: 5px; border: 1px solid #e5dcef; border-radius: 9px; background: white; box-shadow: 0 6px 20px #38234e36; }
 .annotation-menu button { border: 0; border-radius: 5px; background: transparent; padding: 7px 9px; text-align: left; font-size: .875rem; }
@@ -453,7 +456,7 @@ body[data-resizing="row"] * { cursor: row-resize !important; }
   outline-offset: 0;
   box-shadow: 0 0 0 3px #7856d320;
   background: #fffffff2;
-  color: #722a57;
+  color: #686b72;
   caret-color: #5938ba;
   font-weight: 600;
   resize: none;

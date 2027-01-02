@@ -136,7 +136,7 @@ export async function encodeAnnotations({ file, viewports, items, colors }) {
       annotation.Open = false;
     } else if (item.kind === "text") {
       delete annotation.C;
-      annotation.DA = PDFString.of(`/Helv ${Number(fontSize.toFixed(3))} Tf ${item.color ? color.join(" ") : "0.45 0.16 0.34"} rg`);
+      annotation.DA = PDFString.of(`/Helv ${Number(fontSize.toFixed(3))} Tf ${item.color ? color.join(" ") : "0.408 0.420 0.447"} rg`);
       annotation.BS = { W: 0 };
       annotation.AP = appearance;
     } else if (item.kind === "ink") {

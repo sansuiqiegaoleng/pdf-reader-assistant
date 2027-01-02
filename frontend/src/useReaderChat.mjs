@@ -178,7 +178,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     const session = thread.value;
     if (!session) return;
     showChat();
-    const draft = reactive({ page: rectangle.page, image: "", anchor: { x: rectangle.x, y: rectangle.y } });
+    const draft = reactive({ page: rectangle.page, image: "", anchor: { x: rectangle.x, y: rectangle.y, height: rectangle.height } });
     session.draft = draft;
     try {
       draft.image = await capture();
@@ -197,7 +197,10 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     const skill = parseSkill(prompt);
     const step = skill?.name === "电脑" && /^(点击|上滚|下滚)\s+\d/.test(skill.value);
     const screen = skill?.name === "浏览器" || (skill?.name === "电脑" && !step);
-    const needsModel = !skill || screen || skill.name === "拟批注";
+    const research = ["精读", "核证"].includes(skill?.name);
+    if (skill?.name === "精读" && !skill.value) skill.value = "研究问题、核心方法、关键实验、结论与限制";
+    if (research && session.scope === "off") return showError(session, "请先启用知识库检索，再使用精读或核证。");
+    const needsModel = !skill || screen || research || skill.name === "拟批注";
     if (skill && !skill.value) return showError(session, "请在技能后输入任务内容。");
     if (needsModel && (!modelAvailable.value || !hasKey.value)) await refreshConfig();
     if (session !== thread.value || session.controller || session.saving) return;
@@ -243,11 +246,14 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
         const screenImage = screen ? await captureScreen(skill.name, controller.signal) : null;
         const query = skill?.value || prompt || session.documentName.replace(/\.[^.]+$/, "");
         if (!screen) {
-          const scope = skill && session.scope !== "off" ? "file" : session.scope;
-          const retrieved = await retrieve(session.id, scope, query, controller.signal, skill ? notePage : draft?.page);
-          hits = skill ? retrieved.hits.filter(hit => !hit.page || hit.page === notePage) : retrieved.hits;
+          const scope = skill && skill.name !== "核证" && session.scope !== "off" ? "file" : session.scope;
+          const retrieved = await retrieve(session.id, scope, query, controller.signal,
+            research ? undefined : skill ? notePage : draft?.page,
+            status => { session.status = status; }, skill?.name);
+          if (research && !retrieved.hits.length) throw new Error("未检索到可用原文，请检查范围和文档文字层。");
+          hits = skill?.name === "拟批注" ? retrieved.hits.filter(hit => !hit.page || hit.page === notePage) : retrieved.hits;
           session.status = scope === "off" ? "已关闭知识库检索" :
-            "检索到 " + hits.length + " 个片段" + (retrieved.skipped ? " · " + retrieved.skipped + " 份资料未提取到文字" : "");
+            retrieved.method + " · 检索到 " + hits.length + " 个片段" + (retrieved.skipped ? " · " + retrieved.skipped + " 份资料未提取到文字" : "");
         }
         controller.signal.throwIfAborted();
         const image = screenImage ? { page: 1, image: screenImage } : skill ? draft : selection;
@@ -271,7 +277,7 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
         clearTimeout(renderTimer);
         if (skill?.name === "拟批注") {
           if (!result.incomplete && thread.value === session &&
-              window.confirm("将以下便签写入第 " + notePage + " 页？\n\n" + result.output)) {
+              window.confirm("将以下批注写入第 " + notePage + " 页？\n\n" + result.output)) {
             result = await saveNote(tools.writeNote, session.id, notePage, result.output, draft);
           } else result.output = "批注草稿（尚未写入）\n\n" + result.output;
         }

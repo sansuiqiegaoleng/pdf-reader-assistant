@@ -37,7 +37,7 @@ class SelectionRequest(BaseModel):
     history: list[Message] = Field(max_length=24)
     passages: list[str] = Field(default_factory=list, max_length=5)
     previousImage: bool = False
-    skill: Literal["阅读", "拟批注", "电脑", "浏览器"] = "阅读"
+    skill: Literal["阅读", "拟批注", "电脑", "浏览器", "精读", "核证"] = "阅读"
 
     @model_validator(mode="after")
     def validate_dialogue(self):
@@ -65,6 +65,18 @@ class SelectionRequest(BaseModel):
                     "如果用户要求操作且可确定目标，给出一个可核对的动作建议，最后单独一行写 /电脑 点击 X Y 或 /电脑 上滚 X Y 或 /电脑 下滚 X Y。"
                     "坐标为相对于整幅图像的千分比整数，左上角 0 0，右下角 999 999。"
                 )
+        elif self.skill == "精读":
+            instructions += (
+                "执行文档精读。先用一句话回答用户最关心的问题，然后梳理作者的问题、核心思路、"
+                "关键证据与结论之间的关系，再指出限制及下一步值得细读的段落。"
+                "用 [编号] 标注各处证据。仅看到了检索片段，不得假装已通读全文。不要虚构实验、指标或页码。"
+            )
+        elif self.skill == "核证":
+            instructions += (
+                "将用户论断拆成可验证的子命题，逐项给出支持、部分支持、矛盾或证据不足的判定。"
+                "分别列出支持与反证的原文短摘及 [编号]，注明样本、前提、时间或适用范围的差异。"
+                "只使用本次检索片段作为证据，未检索到不等于不存在。最后给出证据能够支撑的准确表述。"
+            )
         elif self.skill == "拟批注":
             instructions += "只输出拟写入文档的简体中文批注正文，最多 500 字。不要声称已经写入。"
         content = []

@@ -34,6 +34,14 @@ class ChatRequestTest(unittest.TestCase):
         body = SelectionRequest(skill="拟批注", prompt="总结", history=[]).upstream_body()
         self.assertIn("不要声称已经写入", body["instructions"])
 
+    def test_evidence_skills_keep_retrieved_text_separate(self):
+        for skill, requirement in (("精读", "限制"), ("核证", "反证")):
+            body = SelectionRequest(skill=skill, prompt="研究结论", history=[],
+                                    passages=["对照组样本"]).upstream_body()
+            self.assertIn(requirement, body["instructions"])
+            self.assertNotIn("对照组样本", body["instructions"])
+            self.assertIn("[1]", body["input"][0]["content"][0]["text"])
+
     def test_invalid_context(self):
         for extra in ({"image": ""}, {"page": 1}, {"passages": ["x"] * 6},
                       {"history": [{"role": "assistant", "content": "回答"}]}):

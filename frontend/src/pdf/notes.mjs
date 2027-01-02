@@ -1,23 +1,13 @@
-import { annotationColors, annotationFont, annotationTextLayout, defaultAnnotationFontSize } from "./annotation-text.mjs";
+import { annotationColors, annotationFont, annotationTextLayout, defaultAnnotationFontSize, inlineNote, placeNote } from "./annotation-text.mjs";
 import { matches } from "../shortcuts.mjs";
 import { defaultInkWidth, hitsInk, inkGeometry, inkPath } from "./annotation-ink.mjs";
 import { libraryDocument, saveLibraryDocument, saveLibraryAnnotation, saveLibraryCopy } from "./library.mjs";
 
 const svgNS = "http://www.w3.org/2000/svg";
-const labels = { highlight: "高亮", note: "便签", text: "文字", ink: "手写" };
+const labels = { highlight: "高亮", note: "正文批注", text: "文字", ink: "手写" };
 const revisionOf = (item) => item ? String(item.revision ?? item.updated) : null;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const pendingMoveFor = (current, id) => current.pending.find((edit) => edit.id === id && edit.checkRevision && !edit.undoing);
-function icon(name) {
-  const svg = document.createElementNS(svgNS, "svg");
-  const use = document.createElementNS(svgNS, "use");
-  svg.classList.add("icon");
-  svg.setAttribute("aria-hidden", "true");
-  use.setAttribute("href", "#i-" + name);
-  svg.append(use);
-  return svg;
-}
-
 function annotationLabel(kind) {
   return labels[kind];
 }
@@ -223,6 +213,14 @@ export class PdfNotes {
         this.paintPage();
       }
     });
+    this.folded = new Set();
+    $("fold-notes").addEventListener("click", () => {
+      const ids = this.noteIds();
+      const collapse = ids.some(id => !this.folded.has(id));
+      this.finishInline(true);
+      this.folded = new Set(collapse ? ids : []);
+      this.paintPage();
+    });
     $("export-notes").addEventListener("click", () => void this.exportPdf());
   }
 
@@ -381,12 +379,15 @@ export class PdfNotes {
     const current = this.current;
     if (!current?.ready || current.id !== documentId || page > current.pdf.numPages ||
         !content.trim() || content.length > 4000) throw new Error("无法添加批注，请检查文档、页码和内容（最多 4000 字）。");
-    const count = [...current.items.values()].filter(item => item.page === page && item.kind === "note").length;
+    const existing = [...current.items.values()].filter(item => item.page === page && item.kind === "note");
+    const viewport = this.reader.baseViewport;
+    const position = viewport && this.reader.pageNumber === page
+      ? placeNote(content, anchor, viewport, this.layer, this.reader.textLayer, existing)
+      : { x: anchor?.x ?? .06, y: anchor?.y ?? .06 };
     const id = crypto.randomUUID();
     const saved = await this.change(current, {
       id, kind: "note", page, content, updated: Date.now(),
-      x: anchor?.x ?? .94 - .06 * (Math.floor(count / 12) % 14),
-      y: anchor?.y ?? .08 + .07 * (count % 12),
+      ...position,
     }, false);
     if (!saved) return false;
     if (this.current === current && this.reader.pageNumber === page) {
@@ -796,7 +797,15 @@ export class PdfNotes {
     }
   }
 
+  noteIds() {
+    return Array.from(this.current?.items.values() ?? []).filter(item => item.kind === "note" || item.kind === "text").map(item => item.id);
+  }
+
   paintPage() {
+    const ids = this.noteIds();
+    const toggle = this.element("fold-notes");
+    toggle.hidden = !ids.length;
+    toggle.textContent = ids.some(id => !this.folded.has(id)) ? "折叠批注" : "展开批注";
     const current = this.current;
     const page = this.reader.pageNumber;
     const move = this.move;
@@ -816,7 +825,7 @@ export class PdfNotes {
     // Saving a stroke also refreshes the document. Reuse unchanged SVG paths and hit geometry.
     const previousStrokes = this.pageStrokes;
     this.pageStrokes = new Map();
-    const markers = visible.map((saved) => {
+    const markers = visible.flatMap((saved) => {
       const pending = pendingMoveFor(current, saved.id);
       const item = pending?.expectedRevision === revisionOf(saved) ? pending.after : saved;
       const cached = previousStrokes.get(item.id);
@@ -853,7 +862,13 @@ export class PdfNotes {
           drawInk(marker, item, viewport, { runs, bounds });
         }
       } else {
-        marker.append(icon("note"));
+        const viewport = this.reader.baseViewport;
+        if (!viewport) return [];
+        const note = inlineNote(item);
+        const layout = annotationTextLayout(note, viewport);
+        positionText(marker, layout, viewport, this.reader.scale);
+        marker.style.color = note.color;
+        marker.textContent = layout.lines.join("\n");
       }
       const description = item.content ? item.content.slice(0, 120) : annotationLabel(item.kind);
       marker.setAttribute("aria-label", description);
@@ -864,6 +879,26 @@ export class PdfNotes {
         if (event.detail === 0) this.openEditor(saved);
       });
       marker.addEventListener("dblclick", () => this.openEditor(saved));
+      if (item.kind === "note" || item.kind === "text") {
+        const folded = this.folded.has(item.id);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "note-fold";
+        button.style.left = marker.style.left;
+        button.style.top = marker.style.top;
+        button.textContent = folded ? "+" : "−";
+        button.title = (folded ? "展开批注 · " : "折叠批注 · ") + description;
+        button.setAttribute("aria-label", button.title);
+        button.setAttribute("aria-expanded", String(!folded));
+        button.addEventListener("click", () => {
+          this.finishInline(true);
+          if (folded) this.folded.delete(item.id);
+          else this.folded.add(item.id);
+          this.paintPage();
+        });
+        marker.hidden ||= folded;
+        return [marker, button];
+      }
       return marker;
     });
     // Leave existing strokes attached when the next stroke arrives.

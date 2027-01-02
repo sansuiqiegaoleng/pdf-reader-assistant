@@ -39,6 +39,7 @@ public final class ReaderRuntime implements AutoCloseable {
         configuration.put("reader.model-url", running.url());
         configuration.put("reader.model-token", running.token());
         var root = workspace == null ? Path.of("").toAbsolutePath() : workspace;
+        configuration.put("reader.env-file", root.resolve(".env").toString());
         configuration.put("reader.library-default", root.resolve("资料").toString());
         if (frontend != null) {
             configuration.put("spring.web.resources.static-locations", frontend.toUri().toASCIIString());

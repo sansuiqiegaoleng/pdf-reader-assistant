@@ -113,20 +113,86 @@ export function index(doc) {
   return pending.get(doc.id);
 }
 
+const modelKey = "Qwen/Qwen3-VL-Embedding-8B:v1:";
+
+export function normalizeVector(values) {
+  if (!Array.isArray(values) || !values.length) throw new Error("向量为空");
+  const norm = Math.hypot(...values);
+  if (!Number.isFinite(norm) || !norm) throw new Error("向量无效");
+  return Float32Array.from(values, value => value / norm);
+}
+
+async function embed(input, signal) {
+  const response = await fetch("/api/embeddings", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ input }), signal,
+  });
+  if (!response.ok) throw new Error(response.status === 503 ? "未配置硅基流动密钥" :
+    response.status === 429 ? "硅基流动请求限流" : "硅基流动向量服务不可用");
+  const data = await response.json();
+  if (!Array.isArray(data) || data.length !== input.length) throw new Error("向量数量不匹配");
+  return data.map(normalizeVector);
+}
+
+export function cosine(query, vector) {
+  if (query.length !== vector.length) throw new Error("向量维度不匹配");
+  let score = 0;
+  for (let i = 0; i < query.length; i++) score += query[i] * vector[i];
+  return score;
+}
+
+// Document IDs include content and format. Cache complete batches so interrupted
+// indexing can resume without re-embedding the entire library.
+async function semanticRank(rows, query, signal, progress) {
+  signal.throwIfAborted();
+  const [question] = await embed([query], signal);
+  const scores = [];
+  for (let i = 0; i < rows.length;) {
+    signal.throwIfAborted();
+    const first = rows[i];
+    let end = i + 1;
+    while (end < rows.length && end < i + 8 && rows[end].id === first.id) end++;
+    const key = modelKey + first.id + ":" + first.offset;
+    const batch = rows.slice(i, end);
+    let vectors = await cache("readonly", store => store.get(key)).catch(() => null);
+    if (vectors?.length !== batch.length) {
+      progress?.("正在生成知识库向量 · " + i + " / " + rows.length);
+      vectors = await embed(batch.map(row => row.passage), signal);
+      await cache("readwrite", store => store.put(vectors, key)).catch(() => {});
+    }
+    batch.forEach((row, j) => scores.push({ ...row, score: cosine(question, vectors[j]) }));
+    i = end;
+  }
+  return scores.sort((a, b) => b.score - a.score).slice(0, 5);
+}
+
+export async function searchRows(rows, query, signal, progress) {
+  if (!rows.length) return { hits: [], method: "无可检索文字" };
+  try {
+    const hits = await semanticRank(rows, query, signal, progress);
+    signal.throwIfAborted();
+    return { hits, method: "Qwen3-VL 语义检索" };
+  } catch (error) {
+    signal.throwIfAborted();
+    return { hits: rank(rows, query), method: (error.message || "向量请求失败") + "，已回退到本地关键词检索" };
+  }
+}
+
+
 export async function warmLibrary() {
   const { documents } = await loadLibrary();
   const keys = await cache("readonly", store => store.getAllKeys()).catch(() => []);
   const known = new Set(keys);
   const live = new Set(documents.map(doc => doc.id));
   for (const key of known) {
-    if (!live.has(key)) await cache("readwrite", store => store.delete(key)).catch(() => {});
+    if (!live.has(key.startsWith(modelKey) ? key.slice(modelKey.length).split(":")[0] : key)) await cache("readwrite", store => store.delete(key)).catch(() => {});
   }
   for (const doc of documents) {
     if (!known.has(doc.id)) await index(doc).catch(() => {});
   }
 }
 
-export async function retrieve(id, scope, query, signal, page) {
+export async function retrieve(id, scope, query, signal, page, progress, skill) {
   if (scope === "off") return { hits: [], skipped: 0 };
   const docs = inScope(await loadLibrary(signal), id, scope);
   const rows = [];
@@ -136,18 +202,23 @@ export async function retrieve(id, scope, query, signal, page) {
     signal.throwIfAborted();
     const data = await index(doc).catch(() => []);
     if (!data.length) skipped++;
-    for (const chunk of data) {
-      const row = { ...chunk, id: doc.id, source: doc.copyName + (chunk.page ? " · 第 " + chunk.page + " 页" : "") };
+    for (const [offset, chunk] of data.entries()) {
+      const row = { ...chunk, offset, id: doc.id, source: doc.copyName + (chunk.page ? " · 第 " + chunk.page + " 页" : "") };
       rows.push(row);
       if (doc.id === id && (!page || chunk.page === page || !chunk.page)) current.push(row);
     }
   }
   // Include the selected page, or an opening passage for broad questions like “总结本文”.
-  const hits = rank(rows, query);
-  if (current.length && (page || !hits.length || /总结|概括|本文|这篇|本文件|summari[sz]e/i.test(query))) {
+  const { hits, method } = await searchRows(rows, query, signal, progress);
+  if (skill === "精读" && current.length) {
+    const selected = [current[0], ...hits.slice(0, 2), current[Math.floor(current.length / 2)], current.at(-1), ...hits];
+    const unique = selected.filter((row, i) => selected.findIndex(other => other.offset === row.offset) === i);
+    return { hits: unique.slice(0, 5), skipped, method };
+  }
+  if (skill !== "核证" && current.length && (page || !hits.length || /总结|概括|本文|这篇|本文件|summari[sz]e/i.test(query))) {
     if (!hits.some(hit => hit.passage === current[0].passage && hit.source === current[0].source)) {
       hits.unshift(current[0]);
     }
   }
-  return { hits: hits.slice(0, 5), skipped };
+  return { hits: hits.slice(0, 5), skipped, method };
 }

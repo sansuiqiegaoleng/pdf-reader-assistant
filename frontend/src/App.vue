@@ -340,7 +340,7 @@ onUnmounted(() => {
     <div id="width-grip" class="layout-grip width-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整文档和互动栏宽度" aria-controls="reader-pane interaction-pane" title="左右拖动调整两栏宽度，双击恢复"></div>
 
     <aside id="interaction-pane" class="chat" aria-label="阅读侧栏">
-      <ChatPanel ref="chat" v-model="question" :resume="resumeChat" @enter="enterChat"
+      <ChatPanel ref="chat" v-model="question" :ready="!!activeDocument?.libraryId" :resume="resumeChat" @enter="enterChat"
         :thread="thread" :folders="folders" @manage="manage" @refresh-folders="refreshFolders" :busy="busy" :messages="messages" :error="error" :status="status"
         @submit="send" @stop="stop" @remove="removeSelection" @jump="goToSelection" @source="openSource"/>
       <div id="interaction-height-grip" class="layout-grip height-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整互动栏高度" aria-controls="interaction-pane" title="上下拖动调整互动栏高度，双击恢复"></div>
