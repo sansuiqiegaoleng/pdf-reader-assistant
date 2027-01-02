@@ -183,7 +183,6 @@ export function useReaderChat({ showChat, focus, scroll, configureKey, ...tools 
     session.draft = draft;
     try {
       draft.image = await capture();
-      if (session === thread.value && session.draft === draft && matchMedia("(min-width: 741px)").matches) focus();
     } catch {
       draft.failed = true;
     }

@@ -262,6 +262,7 @@ function registerFile(item, id) {
 
 function selectDocumentRegion(item, rectangle, capture) {
   activateDocument(item.id);
+  panes.get(item.id)?.reader.surface.focus({ preventScroll: true });
   if (item.libraryId) selectRegion(rectangle, capture);
   else item.pendingRegion = [rectangle, capture];
 }
